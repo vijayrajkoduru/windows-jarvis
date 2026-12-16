@@ -148,6 +148,30 @@ def test_a_failure_outside_the_model_is_not_blamed_on_it(monkeypatch):
     assert failure_message(result) == "Task failed: RuntimeError: executor went away"
 
 
+def test_a_failed_dispatcher_stops_reading_the_model(monkeypatch):
+    # Before: the brain read the reply to its end after the dispatcher died,
+    # paying for output (and a gate check per line) that could never run.
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)
+    brain, provider, *_ = test_brain.make("click 10 10\n")
+    read = []
+
+    async def stream(*args, **kwargs):
+        for i in range(40):
+            read.append(i)
+            await asyncio.sleep(0.01)
+            yield f"click {10 + i} 10\n"
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("executor went away")
+
+    provider.stream = stream
+    brain._dispatch = broken
+    result = asyncio.run(brain.run("search for Jev"))
+    assert result.status == "error" and result.failed_model == ""
+    assert failure_message(result) == "Task failed: RuntimeError: executor went away"
+    assert len(read) <= 3, f"read {len(read)} of 40 chunks after the dispatcher failed"
+
+
 def test_without_verification_only_for_a_done_claim():
     for status in ("error", "max_turns", "timeout", "stuck", "stopped"):
         assert "verification" not in failure_message(RunResult(status, error="x", turns=2))

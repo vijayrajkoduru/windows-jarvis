@@ -1646,6 +1646,12 @@ class Brain:
                 if self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
                     break
+                if disp_task.done():
+                    # The dispatcher only returns on the end-of-reply marker,
+                    # so it failed: no later line can run. Stop reading (and
+                    # paying for) the reply; `await disp_task` below raises
+                    # its error, which closes the stream.
+                    break
                 # Each part of the reply once, in order: a repeated or
                 # reordered chunk, or a retried reply, never runs a line twice.
                 chunk = guard.feed(raw_chunk)
