@@ -47,6 +47,9 @@ _ALIASES = (
     (re.compile(r"\bedge\b", re.I), ("msedge",)),
     (re.compile(r"\b(?:vs|v s|visual studio) code\b", re.I), ("code",)),
 )
+# How Whisper hears "keep" at times: meant only when a window is named after it.
+_MISHEARD = re.compile(r"^(?:hit|kept|keeps|kit)\s+", re.IGNORECASE)
+_AGAIN = re.compile(r"[.,;]\s*(?:keep|hit|put)\s+it$", re.IGNORECASE)  # "... right side. Keep it"
 # Not windows to move: the desktop, the taskbar, and Windows' own surfaces.
 _SHELL = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"}
 
@@ -54,13 +57,16 @@ _SHELL = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Wind
 def parse(text: str) -> tuple[str, str] | None:
     """(place, what) for a window command: the place is left, right, other,
     full, hide or screen; what is "" for the window in front. None: not one."""
-    text = text.strip().strip(" .,!?")
+    text = _AGAIN.sub("", text.strip().strip(" .,!?"))
+    text, misheard = _MISHEARD.subn("keep ", text)
     for rx in (_SIZE, _MAKE_FULL, _MOVE):
         m = rx.match(text)
         if m:
             place = next(k for k, v in m.groupdict().items() if v and k != "what")
             what = (m["what"] or "").strip(" ,")
-            return place, "" if _THIS.match(what) else what
+            if _THIS.match(what):
+                return None if misheard else (place, "")
+            return place, what
     return None
 
 
@@ -151,7 +157,10 @@ class Desktop:
         """The window called `what` nearest the front; "" is the one in front."""
         if not what:
             hwnd = self.user32.GetForegroundWindow()
-            return hwnd if hwnd and self.movable(hwnd) else None
+            if hwnd and self.movable(hwnd):
+                return hwnd
+            # The taskbar or a small tool window is in front: the one under it.
+            return next((h for h in self.windows() if not self.user32.IsIconic(ctypes.c_void_p(h))), None)
         return next((h for h in self.windows() if wanted(what, *self.names(h))), None)
 
     def monitor(self, hwnd: int) -> tuple[int, int, int, int]:

@@ -1,6 +1,7 @@
 """The wake-word listener (clients/windows/jarvis): what counts as a task, and
 what the on-screen sign says. Needs numpy, which only the listener uses."""
 
+import ctypes
 import importlib.util
 import sys
 from pathlib import Path
@@ -157,6 +158,7 @@ def test_a_finished_task_is_not_held_back(monkeypatch, task):
         ("make Chrome full screen", "full", "Chrome"),
         ("minimize the browser", "hide", "the browser"),
         ("keep right side", "right", ""),
+        ("hit the final explorer right side. Hit it", "right", "the final explorer"),
     ],
 )
 def test_window_commands_are_understood(said, place, what):
@@ -164,7 +166,16 @@ def test_window_commands_are_understood(said, place, what):
 
 
 @pytest.mark.parametrize(
-    "said", ["open Notepad", "put some music on", "move the file to Documents", "send a message to Anna", "turn right"]
+    "said",
+    [
+        "open Notepad",
+        "put some music on",
+        "move the file to Documents",
+        "send a message to Anna",
+        "turn right",
+        "hit the left side",
+        "hit the right arrow",
+    ],
 )
 def test_other_commands_are_not_window_commands(said):
     assert win.parse(said) is None
@@ -207,6 +218,32 @@ def test_a_window_is_fitted_until_it_is_where_it_was_asked(monkeypatch):
     monkeypatch.setattr(win.Desktop, "_until", staticmethod(lambda done, _timeout=0: done()))
     assert d._fit(1, (960, 0, 1920, 1020), work)
     assert d.seen(1) == (960, 0, 1911, 1011)
+
+
+def test_this_is_the_window_under_a_taskbar_in_front():
+    d = object.__new__(win.Desktop)
+    d.user32 = type(
+        "U",
+        (),
+        {"GetForegroundWindow": staticmethod(lambda: 9), "IsIconic": staticmethod(lambda h: h.value == 1)},
+    )
+    d.windows = lambda: [1, 2, 3]  # the first is minimized
+    d.movable = lambda h: h != 9
+    assert d.find("") == 2
+    d.movable = lambda h: True
+    assert d.find("") == 9
+
+
+def test_the_sign_gives_the_front_back(monkeypatch):
+    sign, given = object.__new__(ears.Sign), []
+    sign.hwnd, sign.front = ctypes.c_void_p(5), 7
+    monkeypatch.setattr(ears.ctypes.windll.user32, "SetForegroundWindow", lambda h: given.append(h.value))
+    monkeypatch.setattr(ears, "foreground", lambda: 8)
+    sign._give_back()
+    assert given == []
+    monkeypatch.setattr(ears, "foreground", lambda: 5)
+    sign._give_back()
+    assert given == [8]
 
 
 class FakeDesktop:

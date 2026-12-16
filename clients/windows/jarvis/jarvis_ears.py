@@ -187,12 +187,18 @@ def control(op: str, **args) -> dict:
     return json.loads(data.decode("utf-8") or "{}")
 
 
+def foreground() -> int:
+    """The window input goes to; 0 for none."""
+    get = ctypes.windll.user32.GetForegroundWindow
+    get.restype = ctypes.c_void_p
+    return get() or 0
+
+
 def in_front() -> tuple[int, str]:
     """The window input goes to: its handle, and its title and program."""
     user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
-    user32.GetForegroundWindow.restype = ctypes.c_void_p
     kernel32.OpenProcess.restype = ctypes.c_void_p
-    hwnd = user32.GetForegroundWindow() or 0
+    hwnd = foreground()
     title = ctypes.create_unicode_buffer(256)
     user32.GetWindowTextW(ctypes.c_void_p(hwnd), title, 256)
     pid = ctypes.c_ulong(0)
@@ -257,6 +263,7 @@ class Sign:
     }
     IDLE = 'Say "Jarvis"'
     BACK = "#0A1020"
+    ALPHA = 0.94
 
     def __init__(self, in_captures: bool = False):
         import tkinter as tk
@@ -273,11 +280,12 @@ class Sign:
         self.drawn: tuple | None = None
         self.hidden = False
         self.ticks = 0
+        self.hwnd, self.front = ctypes.c_void_p(0), foreground()
         self.root = root = tk.Tk()
         root.withdraw()
         root.overrideredirect(True)
         root.configure(bg=self.BACK)
-        root.attributes("-topmost", True, "-alpha", 0.94)
+        root.attributes("-topmost", True, "-alpha", self.ALPHA)
         self.scale = root.winfo_fpixels("1i") / 96.0
         self.font = tkfont.Font(family="Segoe UI Semibold", size=-round(15 * self.scale))
         self.canvas = tk.Canvas(root, bg=self.BACK, highlightthickness=0, bd=0)
@@ -286,6 +294,8 @@ class Sign:
         self._style(in_captures)
         self._draw()
         root.deiconify()
+        root.update()
+        self._give_back()
 
     def _style(self, in_captures: bool) -> None:
         """Never focused, clicked or listed in Alt+Tab; round corners; not in captures."""
@@ -349,10 +359,21 @@ class Sign:
         hide = self.state == "idle" and busy.value in (2, 3, 4)
         if hide != self.hidden:
             self.hidden = hide
-            (self.root.withdraw if hide else self.root.deiconify)()
+            # Not withdraw and deiconify: Tk takes the focus when it shows a window.
+            self.root.attributes("-alpha", 0.0 if hide else self.ALPHA)
+        self._give_back()
         if not hide:
             # HWND_TOPMOST, no move, size or focus
             ctypes.windll.user32.SetWindowPos(self.hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+
+    def _give_back(self) -> None:
+        """Tk puts its window in front when it opens. What the user types goes
+        to the window in front, so the one that was there gets it back."""
+        now = foreground()
+        if now != self.hwnd.value:
+            self.front = now
+        elif self.front:
+            ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(self.front))
 
     def _draw(self) -> None:
         heights = tuple(round(b * 10) for b in self.bars)
