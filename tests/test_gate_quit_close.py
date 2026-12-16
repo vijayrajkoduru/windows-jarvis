@@ -52,6 +52,24 @@ def test_quit_and_close_confirm_at_risk_zero_without_asking_the_decider(monkeypa
     assert v.action == "confirm" and v.reason.startswith("quits or closes:"), (combo, v)
 
 
+@pytest.mark.parametrize("platform, combo", MUST_CONFIRM)
+def test_closing_runs_only_when_the_user_turned_both_questions_off(monkeypatch, platform, combo):
+    as_brain_host(monkeypatch, platform)
+    for confirmations, action in ((False, "allow"), (True, "confirm")):
+        gate = SafetyGate(
+            FakeDecider({"risk": 0}), platform=platform, confirmations=confirmations, ask_before_closing=False
+        )
+        v = asyncio.run(gate.check(parse_line(f"press {combo}")))
+        assert v.action == action and v.reason.startswith("quits or closes:"), (combo, v)
+
+
+def test_ask_before_closing_is_the_users_own_setting():
+    from freefall.config import CWD_CONFIG_UNTRUSTED, Config
+
+    assert Config().ask_before_closing is True
+    assert "ask_before_closing" in CWD_CONFIG_UNTRUSTED  # never from a project folder's file
+
+
 @pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
 def test_a_held_modifier_then_q_or_w_asks_too(monkeypatch, platform):
     as_brain_host(monkeypatch, platform)

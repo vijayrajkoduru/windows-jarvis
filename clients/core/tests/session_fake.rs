@@ -1,11 +1,14 @@
 //! A whole client session against a scripted brain in memory, with the fake
 //! OS backends. Nothing on this machine is captured or touched.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::AxAction;
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
+use freefall_client_core::open::{Found, Kind, Opener};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
@@ -51,8 +54,17 @@ impl Brain {
 }
 
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_with(mode, private, None)
+}
+
+fn session_with(
+    mode: Mode,
+    private: bool,
+    opener: Option<Box<dyn Opener>>,
+) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
-    let (backends, handles) = fakes::backends(private.then_some(APP));
+    let (mut backends, handles) = fakes::backends(private.then_some(APP));
+    backends.opener = opener;
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = mode;
     if private {
@@ -823,6 +835,74 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
         json!("bad_command: this client cannot open apps or folders yet")
     );
     assert!(h.posted.borrow().is_empty());
+}
+
+/// Knows Notepad and Downloads; records what it opens.
+struct FakeOpener(Rc<RefCell<Vec<String>>>);
+
+impl Opener for FakeOpener {
+    fn find(&mut self, name: &str) -> Option<Found> {
+        let (kind, id) = match name {
+            "Notepad" => (Kind::App, "notepad-id"),
+            "Downloads" => (Kind::Folder, "C:/Users/me/Downloads"),
+            _ => return None,
+        };
+        Some(Found {
+            kind,
+            name: name.into(),
+            id: id.into(),
+        })
+    }
+    fn open(&mut self, found: &Found, front: bool) -> Result<(), String> {
+        self.0.borrow_mut().push(format!("{} front={front}", found.id));
+        Ok(())
+    }
+    fn bring_forward(&mut self, _: TargetBinding) -> Result<(), String> {
+        self.0.borrow_mut().push("target forward".into());
+        Ok(())
+    }
+}
+
+#[test]
+fn open_finds_and_opens_by_mode_without_input() {
+    let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+
+    let (mut c, mut brain, _) = session_with(Mode::DryRun, false, Some(Box::new(FakeOpener(opened.clone()))));
+    let r = command(&mut brain, &mut c, open("Downloads", "dry-run"));
+    assert_eq!(r[0]["observed"]["open"], json!("folder"));
+    let r = command(&mut brain, &mut c, open("YouTube", "dry-run"));
+    assert_eq!(r[0]["error"], json!("open_not_found"));
+    assert!(opened.borrow().is_empty(), "dry-run opens nothing");
+
+    let (mut c, mut brain, h) = session_with(Mode::Drive, false, Some(Box::new(FakeOpener(opened.clone()))));
+    c.cfg.drive_consent = true;
+    let r = command(&mut brain, &mut c, open("Notepad", "drive"));
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "workspace", "open": "app", "opened_app": "Notepad"})
+    );
+    let r = command(&mut brain, &mut c, open("https://example.com", "drive"));
+    assert_eq!(r[0]["observed"], json!({"via": "workspace", "open": "url"}));
+    let r = command(&mut brain, &mut c, open("file:///C:/a.exe", "drive"));
+    assert_eq!(r[0]["error"], json!("open_scheme_refused"));
+    assert_eq!(
+        *opened.borrow(),
+        ["notepad-id front=true", "https://example.com front=true"]
+    );
+    assert!(h.posted.borrow().is_empty());
+
+    // Private mode: only its own app, and only forward.
+    opened.borrow_mut().clear();
+    let (mut c, mut brain, _) = session_with(Mode::Drive, true, Some(Box::new(FakeOpener(opened.clone()))));
+    c.cfg.drive_consent = true;
+    for other in ["Notepad", "https://example.com"] {
+        let r = command(&mut brain, &mut c, open(other, "drive"));
+        assert_eq!(r[0]["error"], json!("off_target_app"), "{other}");
+    }
+    let r = command(&mut brain, &mut c, open("fixtureapp", "drive"));
+    assert_eq!(r[0]["observed"], json!({"via": "workspace", "open": "app"}));
+    assert_eq!(*opened.borrow(), ["target forward"]);
 }
 
 #[test]

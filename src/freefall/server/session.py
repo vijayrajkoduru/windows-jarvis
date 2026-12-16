@@ -25,7 +25,7 @@ from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
-from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
+from ..platforms import PLATFORMS, THIS_COMPUTER, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -582,7 +582,7 @@ class Session:
                 "error",
                 code="audio",
                 message=f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
-                "a speech model on this Mac in Settings > Voice. You can still type.",
+                f"a speech model on {THIS_COMPUTER} in Settings > Voice. You can still type.",
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -1120,6 +1120,22 @@ class Session:
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
+    def planner_for_unknown_name(self, name):
+        """The model for `open X` when the client has no app or folder X: it
+        may be a website or something on the screen. None without a model
+        that can act here; the request then ends with the client's answer."""
+        if scripted(self.cfg.provider):
+            return None
+        try:
+            self.require_key(self.cfg.provider)
+            b = self.brain(planning=True)
+        except Exception:
+            return None
+        hint = f'No app or folder on this computer is called "{name}". It may be a website or something on the screen.'
+        b.hints.append(hint)
+        b.private_hints.append(hint)
+        return b
+
     def pointer_px(self, frame):
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
@@ -1131,6 +1147,7 @@ class Session:
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
+        planner = None
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
@@ -1144,7 +1161,11 @@ class Session:
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+            if failed and failed[0].extra.get("error") == "open_not_found":
+                planner = self.planner_for_unknown_name(intent.text)
+            if planner is not None:
+                status = "planned"
+            elif failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = (
                     failed[0].extra.get("error")
@@ -1184,6 +1205,8 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        if planner is not None:
+            return await self.plan(planner, t)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1233,9 +1256,9 @@ class Session:
                 "live.state",
                 on=False,
                 provider=spec,
-                error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
+                error=f"Voice stays on {THIS_COMPUTER} is on: Live mode would stream your voice to its model",
             )
-            raise ValueError("live mode is off while voice stays on this Mac")
+            raise ValueError(f"live mode is off while voice stays on {THIS_COMPUTER}")
         backend = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)

@@ -112,6 +112,7 @@ class WireGate(SafetyGate):
             # first unless the user turned confirmations off in the app.
             mode=cfg.risk_check if not live else "mutating",
             confirmations=getattr(session, "confirmations", True),
+            ask_before_closing=getattr(cfg, "ask_before_closing", True),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
         )
@@ -323,13 +324,13 @@ class WireSink(Executor):
 
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
-# unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# unknown still stops the task, and so does every other refusal in Drive mode,
+# where the real pointer and keyboard are in play.
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
-    "in an app that is already open.",
+    "in an app that is already open. For a website, open its full https:// address.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
@@ -351,9 +352,14 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    # In Drive too for a name nothing has: `open` uses no pointer or keys, and
+    # the planner can try the website or another name.
+    if mode not in ("background", "dry-run") and not (mode == "drive" and code == "open_not_found"):
+        return None
+    return RECOVERY_HINTS.get(code)
 
 
 def client_to_session(at, frame):

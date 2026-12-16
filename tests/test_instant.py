@@ -16,6 +16,7 @@ from PIL import Image
 from freefall import instant
 from freefall.commands import Command, Rejected, parse_line
 from freefall.config import Config
+from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
@@ -454,6 +455,41 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             await send(ws, "input.text.append", text="open Nonexistent App")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'open "Nonexistent"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+
+    asyncio.run(run())
+
+
+def test_an_unknown_name_goes_to_the_model_when_there_is_one(monkeypatch):
+    """ "open YouTube" on a computer without such an app: the model gets the
+    request and is told, instead of the task ending."""
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+            planned = []
+
+            async def plan(b, t, routine=None):
+                planned.append((t.title, b.hints[:]))
+                s.tasks.done(t.id)
+                s.current = None
+
+            monkeypatch.setattr(s, "plan", plan)
+            await send(ws, "input.text.append", text="open YouTube")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "YouTube"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            await asyncio.wait_for(s.job, 2)
+            assert [title for title, _ in planned] == ["open YouTube"]
+            assert 'called "YouTube"' in planned[0][1][0]
+            # No key: the client's answer ends it, as without a model.
+            monkeypatch.setattr(type(s.cfg), "api_key", lambda cfg, vendor: None)
+            await send(ws, "input.text.append", text="open YouTube")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
             await ack(ws, c, ok=False, error="open_not_found")
             assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
 

@@ -137,17 +137,32 @@ in the menu bar. It has no console window.
   move with the microphone, then Listening, Understanding and what it
   understood, or why it could not. Window commands ("keep File Explorer on the
   right side", "put the browser on the left", "move this to the other screen",
-  "maximize this", "minimize this") run in the listener at once, without a
-  model, a key or a click (`jarvis/jarvis_windows.py`, which must be next to
-  it); a window that is not open goes to the model. The app's own pill at the
+  "maximize this", "minimize this", "close File Explorer") run in the
+  listener at once, without a model, a key or a click
+  (`jarvis/jarvis_windows.py`, which must be next to it); a window that is
+  not open goes to the model. Closing asks the app as its X does, so unsaved
+  work still brings up the app's own question. The app's own pill at the
   bottom of the screen says Listening, Thinking, Working, Waiting for you,
   Done or Stopped, and the brain's replies show above it. The pill is left out
   of screen captures (`WDA_EXCLUDEFROMCAPTURE`), never takes focus and lets
   clicks through.
+- **Opening.** `open "name"` (typed, said or written by the model) finds the
+  app in the Start menu's list, a home folder (Downloads, Documents, ...),
+  "the browser", an open window with that name in its title, or a well-known
+  site ("WhatsApp" without the app is WhatsApp Web). An app that is open
+  comes forward instead of starting twice. A misheard name opens the one app
+  that is nearly the same ("Flame Explorer" is File Explorer); a name nothing
+  has goes to the model. Only http, https and plain mailto addresses are
+  opened, never file:, script or app schemes (`core/src/open.rs`,
+  `src/open_names.rs`, `win/open.rs`).
 - **Risky steps ask.** A step the safety check asks about opens "JARVIS
   asks first", always on top. "Don't allow" is the default button, and no
   answer within the countdown (the brain's, or Settings' 1 to 30 s, whichever
   is shorter) is no. Stop, or Esc twice, answers every open question no.
+  In `~/.config/freefall/config.toml`, `confirmations = false` turns the
+  questions off except the one before an app, window or tab is closed, and
+  `ask_before_closing = false` with it turns that one off too: then nothing
+  asks. What the gate blocks stays blocked.
 - **Esc twice** stops a running task, a talk or a question. With nothing
   running, Esc is yours: it does not restart anything.
 - **The menu** (right click): Ask, Stop, Mode (Dry run, Background, Guide,

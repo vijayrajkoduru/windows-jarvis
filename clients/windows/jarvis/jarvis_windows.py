@@ -1,7 +1,9 @@
 """Put windows where the user says, without a model: "keep File Explorer on
 the right side", "keep the browser one side", "maximize this", "move this to
-the other screen". Only moves, restores, maximizes and minimizes windows; it
-sends no keys or clicks and takes no focus.
+the other screen", "close File Explorer". Only moves, restores, maximizes,
+minimizes and closes windows; it sends no keys or clicks and takes no focus.
+Closing asks the app, as its X does: an app with unsaved work shows its own
+question.
 """
 
 from __future__ import annotations
@@ -30,11 +32,26 @@ _MOVE = re.compile(
 )
 _SIZE = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+)*"
-    r"(?:(?P<full>maximi[sz]e|full\s*screen)|(?P<hide>minimi[sz]e))\s*(?P<what>.{0,50}?)(?:\s+please)?$",
+    # Whisper writes "maxima is", "Max-Mace" for maximize.
+    r"(?:(?P<full>maximi[sz]e|max[\w-]{2,}|full\s*screen)|(?P<hide>minimi[sz]e))\s*(?P<what>.{0,50}?)(?:\s+please)?$",
     re.IGNORECASE,
 )
 _MAKE_FULL = re.compile(
     r"^(?:please\s+)?make\s+(?P<what>.{1,50}?)\s+(?P<full>full\s*screen|bigger|big)$", re.IGNORECASE
+)
+# The side first: "keep right side, File Explorer".
+_SIDE_FIRST = re.compile(
+    rf"^(?:{_VERB}\s+|here[,\s]+)?(?:on\s+|to\s+|in\s+)?(?:the\s+)?(?:(?P<right>right)|(?P<left>left))\s+{_SIDE}[\s,]+"
+    r"(?P<what>.{3,50})$",
+    re.IGNORECASE,
+)
+_CLOSE = re.compile(
+    r"^(?:please\s+|can you\s+|could you\s+)*(?:close|quit|exit)\s+(?P<what>.{3,50}?)(?:\s+please)?$", re.IGNORECASE
+)
+# More than one named window, or a part of one: a task for the model.
+_NOT_ONE_WINDOW = re.compile(
+    r"\b(?:all|every|everything|both|except|but|other|others|tabs?|and|then|browsers|windows|files?(?!\s+explorer)|this|that|it)\b",
+    re.IGNORECASE,
 )
 # The window in front, however it is called ("this home", "it", "the window").
 _THIS = re.compile(r"^(?:this\b.*|it|that|(?:the\s+|my\s+)?(?:current\s+)?(?:window|page|screen|app)|)$", re.IGNORECASE)
@@ -56,10 +73,14 @@ _SHELL = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Wind
 
 def parse(text: str) -> tuple[str, str] | None:
     """(place, what) for a window command: the place is left, right, other,
-    full, hide or screen; what is "" for the window in front. None: not one."""
+    full, hide, screen or close; what is "" for the window in front (never to
+    close). None: not one."""
     text = _AGAIN.sub("", text.strip().strip(" .,!?"))
     text, misheard = _MISHEARD.subn("keep ", text)
-    for rx in (_SIZE, _MAKE_FULL, _MOVE):
+    m = _CLOSE.match(text)
+    if m:
+        return None if _NOT_ONE_WINDOW.search(m["what"]) else ("close", m["what"])
+    for rx in (_SIZE, _MAKE_FULL, _MOVE, _SIDE_FIRST):
         m = rx.match(text)
         if m:
             place = next(k for k, v in m.groupdict().items() if v and k != "what")
@@ -163,6 +184,16 @@ class Desktop:
             return next((h for h in self.windows() if not self.user32.IsIconic(ctypes.c_void_p(h))), None)
         return next((h for h in self.windows() if wanted(what, *self.names(h))), None)
 
+    def find_to_close(self, what: str) -> int | None:
+        """The window of the program called `what`. Not a browser found by
+        its page ("close YouTube" is one tab, not all of them)."""
+        for h in self.windows():
+            title, program = self.names(h)
+            if wanted(what, title, program):
+                page = program.lower() in _BROWSERS and not wanted(what, "", program) and program.lower() not in what
+                return None if page else h
+        return None
+
     def monitor(self, hwnd: int) -> tuple[int, int, int, int]:
         info = _MonitorInfo(size=ctypes.sizeof(_MonitorInfo))
         screen = self.user32.MonitorFromWindow(ctypes.c_void_p(hwnd), 2)
@@ -196,6 +227,10 @@ class Desktop:
         if place == "hide":
             u.ShowWindowAsync(h, 6)
             return self._until(lambda: bool(u.IsIconic(h)))
+        if place == "close":
+            u.PostMessageW(h, 0x10, None, None)  # WM_CLOSE
+            # Still there: the app asks about unsaved work, so let it be seen.
+            return self._until(lambda: not u.IsWindow(h) or not u.IsWindowVisible(h), 2.5)
         was = self.seen(hwnd)
         work = self.other_monitor(hwnd) if place == "screen" else self.monitor(hwnd)
         if work is None:

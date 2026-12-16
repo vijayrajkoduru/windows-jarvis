@@ -12,6 +12,11 @@ import sys
 
 PLATFORMS = ("macos", "windows", "linux")
 PLATFORM_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux"}
+# How messages name the computer the brain runs on, the app next to it and
+# where that app keeps keys.
+THIS_COMPUTER = "this PC" if sys.platform == "win32" else "this Mac"
+THE_APP = "the app" if sys.platform == "win32" else "Freefall.app"
+KEY_STORE = "Windows Credential Manager" if sys.platform == "win32" else "Keychain"
 
 
 def local_platform() -> str:

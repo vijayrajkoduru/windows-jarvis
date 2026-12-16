@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::open::{self, Kind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
@@ -573,20 +574,47 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// `open "name"`: no input events. A session with a target app only brings
+    /// that app forward (`Notepad` is `notepad.exe`). Dry-run looks it up and
+    /// opens nothing. A client without an [`Opener`] says so when acting.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
-            return Err("off_target_app".into());
+        let bound = match &self.cfg.scope {
+            CaptureScope::Private { name: target, .. } if app(name) != app(target) => {
+                return Err("off_target_app".into());
+            }
+            CaptureScope::Private { binding, .. } => Some(*binding),
+            _ => None,
+        };
+        let (dry_run, drive) = (self.cfg.mode == Mode::DryRun, self.cfg.mode == Mode::Drive);
+        let Some(opener) = self.b.opener.as_mut() else {
+            if dry_run {
+                return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+            }
+            return Err("bad_command: this client cannot open apps or folders yet".into());
+        };
+        if let Some(target) = bound {
+            if dry_run {
+                return Ok(json!({ "via": "dry-run", "planned": ["open"], "open": "app" }));
+            }
+            if drive {
+                opener.bring_forward(target)?;
+            }
+            return Ok(json!({ "via": "workspace", "open": "app" }));
         }
-        if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        let found = match open::link(name)? {
+            Some(link) => link,
+            None => opener.find(name).ok_or(open::NOT_FOUND)?,
+        };
+        if dry_run {
+            return Ok(json!({ "via": "dry-run", "planned": ["open"], "open": found.kind.name() }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        opener.open(&found, drive)?;
+        let mut observed = json!({ "via": "workspace", "open": found.kind.name() });
+        if drive && found.kind == Kind::App {
+            observed["opened_app"] = json!(found.name);
+        }
+        Ok(observed)
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

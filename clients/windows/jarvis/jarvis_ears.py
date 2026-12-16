@@ -88,7 +88,8 @@ COMPOSE = re.compile(
 )
 # What Whisper writes for noise or silence; never a task.
 NOISE = re.compile(
-    r"^\W*(?:\[[^\]]*\]|\([^)]*\)|thank you\W*|thanks for watching\W*|you|bye\W*|okay\W*|)\W*$", re.IGNORECASE
+    r"^\W*(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|\w|thank you\W*|thanks for watching\W*|you|bye\W*|okay\W*|)\W*$",
+    re.IGNORECASE,
 )
 
 log = logging.getLogger("jarvis")
@@ -511,7 +512,7 @@ class Jarvis:
             return False
         place, name = asked
         desktop = jarvis_windows.Desktop()
-        hwnd = desktop.find(name)
+        hwnd = desktop.find_to_close(name) if place == "close" else desktop.find(name)
         if hwnd is None:
             if name:
                 return False
@@ -521,6 +522,9 @@ class Jarvis:
         if desktop.place(hwnd, place):
             self.sign.show("sent", f"Done: {cmd}")
             beep("sent")
+        elif place == "close":
+            self.sign.show("wake", "It is asking you something before it closes")
+            beep("wake")
         else:
             log.warning("the window did not move")
             self.sign.show("error", "Windows did not let me move that window")
@@ -581,6 +585,24 @@ class Jarvis:
             else:
                 self.sign.show("sent", f"On it: {cmd}")
             beep("sent")
+            if kind != "stop":
+                threading.Thread(target=self.watch, args=(reply, self.request), daemon=True).start()
+
+    def watch(self, reply: dict, request: int, timeout: float = 600.0) -> None:
+        """Say so when the task did not finish: "On it" alone reads as done."""
+        task, end = reply.get("value"), time.monotonic() + timeout
+        try:
+            while isinstance(task, dict) and task.get("state") == "active" and time.monotonic() < end:
+                time.sleep(0.3)
+                task = control("task_status", id=task["task_id"]).get("value")
+        except Exception as exc:
+            log.warning("lost sight of the task: %s", type(exc).__name__)
+            return
+        # Stopped by the user, or a later request: nothing to say.
+        if isinstance(task, dict) and task.get("state") == "stopped" and request == self.request:
+            log.warning("the task did not finish")
+            self.sign.show("error", f"Could not finish: {task.get('title', '')}")
+            beep("error")
 
 
 def run_wav(path: Path, jarvis: Jarvis) -> None:

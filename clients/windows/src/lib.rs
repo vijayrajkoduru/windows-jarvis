@@ -30,6 +30,7 @@ pub mod frame;
 pub mod hooks;
 pub mod key_check;
 pub mod keys;
+pub mod open_names;
 pub mod overlay_model;
 pub mod secrets;
 pub mod uia;

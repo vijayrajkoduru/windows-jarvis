@@ -62,6 +62,11 @@ def test_the_wake_word_starts_a_task_and_the_sign_says_so(monkeypatch):
     assert seen[-1][1] == "On it: open Notepad"
 
 
+@pytest.mark.parametrize("noise", ["*sad music*", "V", "[static]", "(water rushing)"])
+def test_what_whisper_writes_for_noise_is_no_task(monkeypatch, noise):
+    assert hear(monkeypatch, "Jarvis", noise)[1] == []
+
+
 @pytest.mark.parametrize("wake", ["Jarvis.", "Hey Jarvis", "Hello Jarvis!", "Garvis"])
 def test_the_name_alone_waits_for_the_task(monkeypatch, wake):
     states, sent, _ = hear(monkeypatch, wake, "Hello Jarvis", "Open Chrome.")
@@ -79,6 +84,14 @@ def test_noise_after_the_name_keeps_waiting(monkeypatch):
 
 
 DONE = {"value": {"task_id": 1, "state": "done"}}
+
+
+def test_a_task_that_did_not_finish_is_shown(monkeypatch):
+    failed = {"value": {"task_id": 1, "state": "stopped", "title": "open Foo"}}
+    states, _, seen = hear(monkeypatch, "Jarvis, open Foo", reply=failed)
+    assert states == ["sent", "error"] and seen[-1][1] == "Could not finish: open Foo"
+    assert hear(monkeypatch, "Jarvis, open Foo", reply=DONE)[0] == ["sent"]
+    assert hear(monkeypatch, "Jarvis, stop", reply=failed)[0] == ["stopped"]
 
 
 @pytest.mark.parametrize("front", [True, False])
@@ -159,6 +172,11 @@ def test_a_finished_task_is_not_held_back(monkeypatch, task):
         ("minimize the browser", "hide", "the browser"),
         ("keep right side", "right", ""),
         ("hit the final explorer right side. Hit it", "right", "the final explorer"),
+        ("Max-Mace wants a browser", "full", "wants a browser"),
+        ("Maxima is once a browser", "full", "is once a browser"),
+        ("keep right side, find Explorer", "right", "find Explorer"),
+        ("close the file explorer", "close", "the file explorer"),
+        ("can you close Notepad please", "close", "Notepad"),
     ],
 )
 def test_window_commands_are_understood(said, place, what):
@@ -175,6 +193,12 @@ def test_window_commands_are_understood(said, place, what):
         "turn right",
         "hit the left side",
         "hit the right arrow",
+        "close all browsers except WhatsApp",
+        "close this",
+        "close this tab",
+        "close the file",
+        "close Word and open Excel",
+        "close",
     ],
 )
 def test_other_commands_are_not_window_commands(said):
@@ -246,6 +270,16 @@ def test_the_sign_gives_the_front_back(monkeypatch):
     assert given == [8]
 
 
+def test_close_means_a_program_not_the_page_it_shows():
+    d = object.__new__(win.Desktop)
+    names = {1: ("(2) WhatsApp - Microsoft Edge", "msedge"), 2: ("Downloads - File Explorer", "explorer")}
+    d.windows, d.names = lambda: list(names), names.get
+    assert d.find_to_close("the file explorer") == 2
+    assert d.find_to_close("the browser") == d.find_to_close("Edge") == 1
+    assert d.find_to_close("WhatsApp") is None  # one tab: the model closes it
+    assert d.find_to_close("Notepad") is None
+
+
 class FakeDesktop:
     open_windows = {"": 1, "File Explorer": 2}
     moves = True
@@ -253,6 +287,8 @@ class FakeDesktop:
 
     def find(self, what):
         return self.open_windows.get(what)
+
+    find_to_close = find
 
     def place(self, hwnd, place):
         self.placed.append((hwnd, place))

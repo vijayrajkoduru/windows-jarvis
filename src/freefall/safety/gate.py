@@ -344,7 +344,8 @@ SYSTEM_REASON = "opens Run or locks the PC"
 # Quitting an app and closing a window or tab can lose unsaved work and
 # whatever the window held, and the model cannot see what that is: these ask
 # at any risk score, like deleting, and also with confirmations off (the
-# switch is not meant to allow losing unsaved work). A chord that contains
+# switch is not meant to allow losing unsaved work; `ask_before_closing =
+# false` in the user's config is, and then nothing asks). A chord that contains
 # one asks too (cmd+shift+q logs out, cmd+option+w closes every window).
 CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # Windows and Linux: Alt+F4 closes the window or app, Ctrl+F4 and Ctrl+W close
@@ -720,6 +721,7 @@ class SafetyGate:
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
         confirmations: bool = True,
+        ask_before_closing: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
     ):
@@ -735,6 +737,7 @@ class SafetyGate:
         self.confirm = confirm
         self.live = live
         self.confirmations = confirmations
+        self.ask_before_closing = ask_before_closing
         self.held: set[str] = set()
         # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
         # The server gives every gate of a session the session's record.
@@ -1096,8 +1099,9 @@ class SafetyGate:
             )
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
-            if closes:
-                # Quit and close shortcuts ask even with confirmations off.
+            if closes and self.ask_before_closing:
+                # Quit and close shortcuts ask even with confirmations off,
+                # unless the user's config turned that off too.
                 return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
