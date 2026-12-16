@@ -20,6 +20,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from . import auth
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -53,7 +54,7 @@ def take_owner_token() -> str | None:
 
 
 class Hub:
-    def __init__(self, cfg, owner_token=None):
+    def __init__(self, cfg, owner_token=None, *, auth_key: bytes | None = None, require_auth: bool = False):
         self.cfg = cfg
         self.sessions = set()
         # A session that presents this token in session.create is the app
@@ -61,6 +62,37 @@ class Hub:
         # confirmations, the Live provider). Every other session can only
         # make them stricter than the brain's own config.
         self._owner_token = owner_token
+        # server/auth.py: the key in ~/.freefall/brain-<port>.json. With
+        # require_auth, a session.create without a valid client proof is
+        # refused; without it, a proof that is present must still be valid.
+        self._auth_key = auth_key
+        self.require_auth = require_auth and auth_key is not None
+
+    def process_response(self, connection, request, response):
+        """websockets hook: prove this brain to a client that sent a nonce, and
+        give it a challenge to answer in session.create."""
+        if self._auth_key is None or response.status_code != 101:
+            return None
+        nonce = request.headers.get(auth.NONCE_HEADER)
+        if not auth.valid_nonce(nonce):
+            return None
+        challenge = auth.new_nonce()
+        connection.freefall_challenge = challenge
+        response.headers[auth.PROOF_HEADER] = auth.brain_proof(self._auth_key, nonce)
+        response.headers[auth.CHALLENGE_HEADER] = challenge
+        return None
+
+    def authenticated(self, ws, data) -> bool:
+        """Checks and removes the client proof from session.create's data."""
+        presented = data.pop(auth.CLIENT_PROOF_FIELD, None)
+        if self._auth_key is None:
+            return True
+        challenge = getattr(ws, "freefall_challenge", None)
+        if presented is None:
+            return not self.require_auth
+        if challenge is None:
+            return False
+        return auth.proof_ok(auth.client_proof(self._auth_key, challenge), presented)
 
     def is_owner(self, data) -> bool:
         presented = data.pop("owner_token", None)
@@ -84,6 +116,9 @@ class Hub:
                 raise ValueError
             if first["type"] != "session.create":
                 raise ValueError
+            if not self.authenticated(ws, first["data"]):
+                await ws.close(1008, "unauthenticated: this client did not prove it knows the brain's key")
+                return
             s.owner = self.is_owner(first["data"])  # pops the token before anything sees the data
             await s.create(first["data"])
             self.sessions.add(s)
@@ -204,13 +239,36 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
-    hub = Hub(cfg, owner_token=take_owner_token())
+def default_require_auth(host: str) -> bool:
+    """Required on Windows and Linux, whose clients prove themselves, and
+    always when the brain listens beyond loopback. Optional on macOS until
+    the macOS app sends a proof (a proof it sends is still checked)."""
+    return sys.platform != "darwin" or not auth.is_loopback_host(host)
+
+
+async def serve(host, port, cfg, *, require_auth: bool | None = None):
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
-        if sys.platform == "win32":
-            control = await _start_windows_control(hub, path)
-        else:
-            control = await asyncio.start_unix_server(hub.control, path)
-        async with control:
-            await asyncio.Future()
+    key_file = auth.key_path(path.parent, port)
+    key = auth.write_key(key_file)
+    if require_auth is None:
+        require_auth = default_require_auth(host)
+    hub = Hub(cfg, owner_token=take_owner_token(), auth_key=key, require_auth=require_auth)
+    try:
+        async with listen(
+            hub.websocket,
+            host,
+            port,
+            max_size=8 << 20,
+            origins=[None],
+            logger=ws_logger(),
+            process_response=hub.process_response,
+        ):
+            if sys.platform == "win32":
+                control = await _start_windows_control(hub, path)
+            else:
+                control = await asyncio.start_unix_server(hub.control, path)
+            async with control:
+                await asyncio.Future()
+    finally:
+        if auth.read_key(key_file) == key:  # a newer brain on this port keeps its own
+            key_file.unlink(missing_ok=True)

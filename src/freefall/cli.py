@@ -1355,6 +1355,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument(
+        "--auth",
+        choices=["required", "optional"],
+        help="client proof of the key in ~/.freefall/brain-<port>.json (server/auth.py). Default: required, "
+        "except optional on macOS until the macOS app sends one; always required off loopback",
+    )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
@@ -1604,12 +1610,28 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    from .server import auth as brain_auth
+    from .server import default_require_auth
+
+    require = default_require_auth(args.host)
+    if getattr(args, "auth", None) == "required":
+        require = True
+    elif getattr(args, "auth", None) == "optional" and brain_auth.is_loopback_host(args.host):
+        require = False
+    if not brain_auth.is_loopback_host(args.host):
+        print(
+            f"warning: listening on {args.host}, beyond this computer. Anyone who can reach this port and "
+            "holds the key can see this screen and drive it; client proof is required.",
+            file=sys.stderr,
+            flush=True,
+        )
     print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider}, "
+        f"client proof {'required' if require else 'optional'})",
         flush=True,
     )
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, require_auth=require))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
