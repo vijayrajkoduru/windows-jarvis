@@ -265,7 +265,13 @@ impl Serve {
                     Err(TryRecvError::Empty) => break,
                 }
             }
-            c.poll_user()?;
+            // Esc twice and takeover are about a task: with none running, none
+            // being asked for and no question waiting, the keys are the user's own.
+            if self.busy || self.talking || !c.pending_confirms.is_empty() {
+                c.poll_user()?;
+            } else {
+                c.skip_user_events();
+            }
             if c.stopped() {
                 return Ok(End::Stopped);
             }

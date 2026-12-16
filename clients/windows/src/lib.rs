@@ -20,12 +20,16 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod app_menu;
 pub mod app_model;
 pub mod background;
 pub mod brain_launch;
+pub mod forms;
 pub mod frame;
 pub mod hooks;
+pub mod key_check;
 pub mod keys;
+pub mod overlay_model;
 pub mod secrets;
 pub mod uia;
 pub mod winlist;
@@ -96,6 +100,19 @@ pub fn main() -> i32 {
         real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// The tray app (`freefall-app`): Windows only.
+pub fn app_main() -> i32 {
+    #[cfg(windows)]
+    {
+        win::app::main()
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("freefall-app runs on Windows only");
+        2
+    }
 }
 
 #[cfg(windows)]

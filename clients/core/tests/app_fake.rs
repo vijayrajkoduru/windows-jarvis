@@ -280,6 +280,30 @@ fn stop_and_esc_twice_say_no_to_the_waiting_step_and_a_fresh_session_starts() {
 }
 
 #[test]
+fn esc_twice_with_nothing_running_belongs_to_the_user() {
+    let r = run(0, LONG, |s| {
+        let mut b = s.brain();
+        s.wait("ready", |n| *n == Note::Ready);
+        s.esc_twice();
+        // Two replies seen: the loop has looked at the keys since they were pressed.
+        for text in ["one", "two"] {
+            b.say("say", json!({ "text": text }));
+            s.wait(text, |n| *n == Note::Say(text.into()));
+        }
+        // Still the same session.
+        s.ask(Request::Text("open notes".into()));
+        assert_eq!(b.expect("input.text.append"), json!({"text": "open notes"}));
+        s.esc_twice();
+        assert_eq!(b.expect("computer.input.nack")["scope"], json!("escape"));
+        s.wait("stopped", |n| *n == Note::Stopped);
+        let _second = s.brain();
+        s.quit();
+    });
+    assert_eq!(r.notes.iter().filter(|n| **n == Note::Stopped).count(), 1);
+    assert_eq!(r.handles.len(), 2);
+}
+
+#[test]
 fn a_brain_that_goes_away_is_tried_again_then_waits_for_the_user() {
     let r = run(6, LONG, |s| {
         for wait in 0..5 {

@@ -565,6 +565,14 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
+    /// Throw away what the user did since the last poll (an idle app: Esc
+    /// twice in another program must not stop anything).
+    pub fn skip_user_events(&mut self) {
+        if let Some(m) = self.monitor.as_mut() {
+            let _ = m();
+        }
+    }
+
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
     /// have no launcher yet, so acting says so instead of acknowledging it.

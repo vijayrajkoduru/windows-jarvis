@@ -1,8 +1,9 @@
 # Freefall for Windows
 
 The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `freefall-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+backends. Two programs talk to the brain over the loopback WebSocket like the
+macOS app does: `freefall-app`, the tray app most people use (see
+[The tray app](#the-tray-app)), and `freefall-windows`, the command line below.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..." | --voice] [--speak]
@@ -101,6 +102,57 @@ showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
 a new session there.
 
+## The tray app
+
+`freefall-app` puts Freefall in the notification area, as the macOS app sits
+in the menu bar. It has no console window.
+
+- **First start: setup in three steps.** (1) The model: OpenRouter, OpenAI,
+  Anthropic, Gemini, DeepSeek, Local (Ollama, no key) or Demo (a scripted
+  dry run, no key, no network), with its key and, optionally, an OpenAI key
+  for speech to text and the safety check. "Check and save" asks the
+  company's own API with one read-only request (its models list, or
+  OpenRouter's key info), as the macOS app does; a refused key is not saved. "Save without checking" is there for when the check
+  cannot reach it. (2) What is shared: the companies that receive the
+  screen, voice and app text, named before anything is sent; "I agree" is
+  remembered per company, and a new company asks again. (3) How to talk,
+  "Speak replies aloud" and "Start Freefall when I sign in".
+- **Keys** live in Windows Credential Manager (Windows Credentials > Generic,
+  `Freefall:OPENAI_API_KEY` and so on), never in a file. Only the chosen
+  model's key and the OpenAI key go to the brain, in its environment.
+- **The brain** is started by the app (`python -I -m freefall.cli serve` on
+  loopback, from the installer's Python or `FREEFALL_PYTHON`), with a random
+  owner token so that this app, and no other program, may use drive mode
+  there. It is stopped when the app quits. A brain already listening on the
+  port is used as it is, without keys or token. Its output goes to
+  `%LOCALAPPDATA%\Freefall\Logs\brain.log`; when it fails to start, the app
+  says why in one line with keys and the token blanked out. The app's own log
+  (`app.log`, next to it) has states and errors, never keys or what you said.
+- **Talking:** hold Ctrl+Space, or click the icon and type. The pill at the
+  bottom of the screen says Listening, Thinking, Working, Waiting for you,
+  Done or Stopped, and the brain's replies show above it. The pill is left out
+  of screen captures (`WDA_EXCLUDEFROMCAPTURE`), never takes focus and lets
+  clicks through.
+- **Risky steps ask.** A step the safety check asks about opens "Freefall
+  asks first", always on top. "Don't allow" is the default button, and no
+  answer within the countdown (the brain's, or Settings' 1 to 30 s, whichever
+  is shorter) is no. Stop, or Esc twice, answers every open question no.
+- **Esc twice** stops a running task, a talk or a question. With nothing
+  running, Esc is yours: it does not restart anything.
+- **The menu** (right click): Ask, Stop, Mode (Dry run, Background, Guide,
+  Drive), what Freefall may see (whole screen or one app: Private mode),
+  Speak replies aloud, Model and keys, Settings, the brain's log, Start when
+  I sign in (the user's own Run key, no administrator rights), Run setup
+  again, Quit. Drive mode asks once, with the word `drive` typed in a form.
+  The Demo model offers only Dry run and Guide.
+- **One app per user:** starting it again opens the ask box in the running one.
+- **A lost brain** is tried again at 0.5, 1, 2, 4 and 8 s, then the menu offers
+  "Try connecting again". With nothing to do for 5 s the screen capture
+  closes, and Windows' yellow border with it, until the next request.
+
+Settings are in `%APPDATA%\Freefall\settings.json`. The app's manifest
+(`app.manifest`, embedded by `build.rs`) gives its forms the Windows 10/11 look
+and sharp text on every monitor.
 ## Tests
 
 ```
@@ -125,6 +177,13 @@ microphone gives 24 kHz mono only while started, and the system voice stops
 at once and reads markup as text. The voice run itself (talk keys, audio
 frames, the brain's reply, Esc twice while talking) is tested on any OS with
 a fake microphone and speaker against the real brain (`core/tests/brain_e2e.rs`).
+
+`tests/forms_windows.rs` opens the confirmation form on the desktop, so it
+runs only with `FREEFALL_WINDOWS_UI=1`: no answer within the countdown is no,
+and Enter is "Don't allow". The app's session loop (asked confirmations,
+reconnecting, push to talk, Esc twice with nothing running, the idle capture
+pause) is tested on any OS with a scripted brain (`core/tests/app_fake.rs`);
+starting, restarting and stopping the real brain is `tests/brain_supervisor.rs`.
 
 ## What has never run on real Windows
 
