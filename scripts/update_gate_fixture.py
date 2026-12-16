@@ -5,16 +5,21 @@ generator kept in its dev repo (`make parity-fixtures`), which this fork does
 not have. This script does the part that matters after a Python gate fix:
 for every rule case whose Python verdict changed, it writes the new verdict
 into the fixture and lists the case in clients/brain/gate/tests/pending_rust.json
-(with the change's tag) so the Rust parity test knows Python is stricter
+(with the change's PR number) so the Rust parity test knows Python is stricter
 until the Rust gate is ported. A case where Python got LESS strict is never
 written: the script stops and prints it, for review.
 
-    python scripts/update_gate_fixture.py --tag vijjupro-shell-rules [--check]
+    python scripts/update_gate_fixture.py --tag '#123' [--check]
+
+The parity test accepts only a PR reference (`#` and a number). A change
+with no PR ports the rule to clients/brain/gate in the same commit instead,
+so nothing is listed (as the shell rules and the agent check were).
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import json
 import sys
 from pathlib import Path
@@ -30,9 +35,11 @@ RANK = {None: 0, "allow": 0, "confirm": 1, "deny": 2}
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tag", required=True, help="names the change in pending_rust.json")
+    ap.add_argument("--tag", required=True, help="the PR that made Python stricter, as #123")
     ap.add_argument("--check", action="store_true", help="print the changes, write nothing")
     args = ap.parse_args()
+    if not re.fullmatch(r"#[1-9][0-9]*", args.tag):
+        ap.error("--tag must be a PR reference like '#123' (tests/parity.rs accepts nothing else)")
 
     import pytest
 

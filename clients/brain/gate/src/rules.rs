@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use crate::deny::{deny_text, normalize_for_deny, windows_deny_text};
+use crate::{agent, shell};
 
 /// The client's OS (session.create `platform`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +181,64 @@ pub fn has_line_break(text: &str) -> bool {
     text.chars().any(|c| LINE_BREAKS.contains(&c))
 }
 
+/// The text as the shell reads it after a backslash before a line break:
+/// both gone, the lines joined with nothing between them (`su\` Return `do`
+/// is `sudo`). Any character that types as Return counts, and so does CR LF.
+pub fn join_continuations(text: &str) -> String {
+    drop_continuations(&text.replace("\\\r\n", ""))
+}
+
+/// Every backslash before a line break, and the break (`_CONTINUATION.sub`).
+pub fn drop_continuations(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|n| LINE_BREAKS.contains(n)) {
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The deny and agent rules for typed text (`text_rules` in gate.py): the
+/// deny patterns, then the shell rules, on the text and on the text joined
+/// the shell's way, then a command that starts another Freefall agent.
+pub fn text_rules(text: &str, platform: Platform) -> Option<Verdict> {
+    let joined = join_continuations(text);
+    let normalized = normalize_for_deny(text);
+    let joined_normalized = (joined != text).then(|| normalize_for_deny(&joined));
+    // The Windows check reads the raw text: normalize_for_deny drops
+    // backslashes, which are path separators on Windows.
+    if deny_text(&normalized)
+        || joined_normalized.as_deref().is_some_and(deny_text)
+        || (platform == Platform::Windows && windows_deny_text(text))
+    {
+        return Some(Verdict::new(Action::Deny, "dangerous shell text"));
+    }
+    let both = |f: fn(&str, Option<&str>) -> Option<&'static str>| {
+        f(text, Some(&normalized)).or_else(|| joined_normalized.as_deref().and_then(|jn| f(&joined, Some(jn))))
+    };
+    if let Some(why) = both(shell::deny_reason) {
+        return Some(Verdict::new(Action::Deny, format!("dangerous shell text: {why}")));
+    }
+    match agent::starts_freefall_agent(text) {
+        Some("deny") => {
+            return Some(Verdict::new(
+                Action::Deny,
+                "starts another Freefall agent with its checks off",
+            ));
+        }
+        Some(_) => return Some(Verdict::new(Action::Confirm, "starts another Freefall agent")),
+        None => {}
+    }
+    if let Some(why) = both(shell::confirm_reason) {
+        return Some(Verdict::new(Action::Confirm, format!("shell command that {why}")));
+    }
+    None
+}
+
 /// rightcmd -> cmd (a right-hand modifier counts as the modifier).
 pub(crate) fn unside(k: &str) -> String {
     match k.strip_prefix("right") {
@@ -324,10 +383,8 @@ impl Rules {
     pub fn rule_check(&self, cmd: &Command, held: &[String]) -> Option<Verdict> {
         if TEXT_VERBS.contains(&cmd.verb.as_str()) {
             let text = cmd.text.as_deref().unwrap_or("");
-            // The Windows check reads the raw text: normalize_for_deny drops
-            // backslashes, which are path separators on Windows.
-            if deny_text(&normalize_for_deny(text)) || (self.platform == Platform::Windows && windows_deny_text(text)) {
-                return Some(Verdict::new(Action::Deny, "dangerous shell text"));
+            if let Some(v) = text_rules(text, self.platform) {
+                return Some(v);
             }
             if has_line_break(text) {
                 // Typing this presses Return mid-text in whatever app has focus.

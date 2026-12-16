@@ -8,11 +8,13 @@
 //! requires the same verdict and reason. Regenerate the fixture with
 //! `make parity-fixtures` (dev repo) after any change to the Python gate.
 
+pub mod agent;
 pub mod deny;
 pub mod keys;
 #[rustfmt::skip]
 pub mod pypatterns;
 pub mod rules;
+pub mod shell;
 
 /// Python's character tables and the pattern translator (shared crate).
 pub use freefall_pycompat::{pattern, pyclass};
