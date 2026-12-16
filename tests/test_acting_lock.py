@@ -6,6 +6,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,34 @@ def test_another_process_holds_it_until_it_dies():
         holder.wait(10)
     with acting.acting():
         pass
+
+
+def test_windows_waits_briefly_for_a_dead_holders_lock(monkeypatch):
+    # Windows lets go of a killed holder's lock 6-7 ms after the process is
+    # gone: without a retry, the run right after a crash refused.
+    tries = []
+
+    def held_twice(fd):
+        tries.append(fd)
+        return len(tries) > 2
+
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", object())
+    monkeypatch.setattr(acting, "_try_lock", held_twice)
+    assert acting._lock(3) and len(tries) == 3
+
+    # A lock that stays held (another agent really acts) still refuses, soon.
+    monkeypatch.setattr(acting, "_try_lock", lambda fd: False)
+    start = time.monotonic()
+    assert not acting._lock(3)
+    assert acting.RELEASE_WAIT_S <= time.monotonic() - start < acting.RELEASE_WAIT_S + 0.5
+
+
+def test_other_systems_refuse_at_once(monkeypatch):
+    monkeypatch.setattr(acting, "fcntl", object())
+    tries = []
+    monkeypatch.setattr(acting, "_try_lock", lambda fd: tries.append(fd) or False)
+    assert not acting._lock(3) and tries == [3]
 
 
 def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):

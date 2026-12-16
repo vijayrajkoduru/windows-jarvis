@@ -10,13 +10,19 @@ back, however the command was typed (in pieces, from shell history, through
 an alias).
 
 The lock is flock on macOS and Linux and msvcrt.locking on Windows. Both
-belong to the open file, so a run that crashes or is killed lets go at once,
-and two sessions in one brain exclude each other like two processes do.
+belong to the open file, so a run that crashes or is killed lets go, and two
+sessions in one brain exclude each other like two processes do. On macOS and
+Linux that is at once. Windows lets go a little after the process is gone
+("depends upon available system resources", LockFileEx): 6 to 7 ms on a
+Windows 11 laptop. There a held lock is tried again for up to RELEASE_WAIT_S
+before the run refuses, so a run started right after a crash is not refused
+as if another agent were acting.
 """
 
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -31,6 +37,8 @@ except ImportError:  # macOS and Linux: fcntl.flock above
     msvcrt = None
 
 FILE_NAME = "acting.lock"
+# Windows only: how long a held lock is tried again (see the module docstring).
+RELEASE_WAIT_S = 0.25
 MESSAGE = (
     "Another Freefall agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again."
 )
@@ -78,6 +86,21 @@ def _try_lock(fd: int) -> bool:
     return True  # no lock call on this system
 
 
+def _lock(fd: int) -> bool:
+    """Take the lock; on Windows, wait up to RELEASE_WAIT_S for the lock of a
+    holder that just died to be let go."""
+    if _try_lock(fd):
+        return True
+    if fcntl is not None or msvcrt is None:
+        return False
+    deadline = time.monotonic() + RELEASE_WAIT_S
+    while time.monotonic() < deadline:
+        time.sleep(0.01)
+        if _try_lock(fd):
+            return True
+    return False
+
+
 @contextmanager
 def acting() -> Iterator[None]:
     """Hold the acting lock for the block; AgentActing at once if another run
@@ -89,7 +112,7 @@ def acting() -> Iterator[None]:
     except OSError as exc:
         raise LockUnavailable(exc) from None
     try:
-        if not _try_lock(fd):
+        if not _lock(fd):
             raise AgentActing()
         try:
             yield
