@@ -2,11 +2,14 @@
 //! The rules are here, the lookup and the launch are each client's
 //! ([`Opener`]). Opening posts no input events.
 
+use crate::lines::Line;
 use crate::privacy::TargetBinding;
 
 /// Longest web address or mail draft (the brain's MAX_LINK_CHARS).
 pub const MAX_LINK_CHARS: usize = 200;
 pub const NOT_FOUND: &str = "open_not_found";
+/// An address was about to be typed into a window that is no browser.
+pub const NOT_BROWSER: &str = "not_the_browser";
 const SCHEME_REFUSED: &str = "open_scheme_refused";
 const INVALID_URL: &str = "open_invalid_url";
 
@@ -49,6 +52,46 @@ pub trait Opener {
     /// Bring the bound app instance's window forward (Private mode, which
     /// never opens anything else).
     fn bring_forward(&mut self, target: TargetBinding) -> Result<(), String>;
+    /// Does the window that gets the keys now have an address bar? True when
+    /// the client cannot tell.
+    fn front_has_address_bar(&mut self) -> bool {
+        true
+    }
+}
+
+/// Is this line for an address bar: ctrl+l, or an address with Return after
+/// it? In another window it is typed, and sent, as text there.
+pub fn for_address_bar(line: &Line) -> bool {
+    match line {
+        Line::Press { keys } => match keys.as_slice() {
+            [a, b] => matches!(a.to_lowercase().as_str(), "ctrl" | "control") && b.eq_ignore_ascii_case("l"),
+            _ => false,
+        },
+        Line::Type { text } => {
+            let address = text.trim_end_matches(['\n', '\r']);
+            address.len() < text.len() && is_address(address)
+        }
+        _ => false,
+    }
+}
+
+fn is_address(s: &str) -> bool {
+    if s.is_empty() || s.contains(char::is_whitespace) || s.contains('@') {
+        return false;
+    }
+    let lower = s.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        return true;
+    }
+    let host = lower.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|l| l.len() >= 2 && l.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
 /// `name` as a web address or mail draft; Ok(None) when it is a plain name.
@@ -154,6 +197,36 @@ fn draft(rest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_belongs_in_an_address_bar() {
+        let press = |k: &[&str]| Line::Press {
+            keys: k.iter().map(|s| s.to_string()).collect(),
+        };
+        let typed = |t: &str| Line::Type { text: t.into() };
+        assert!(for_address_bar(&press(&["ctrl", "l"])) && for_address_bar(&press(&["control", "L"])));
+        assert!(!for_address_bar(&press(&["ctrl", "k"])) && !for_address_bar(&press(&["l"])));
+        for address in [
+            "youtube.com\n",
+            "https://example.com/a?b=c\n",
+            "www.example.org\r\n",
+            "youtube.com/results?search_query=Fish+Curry\n",
+        ] {
+            assert!(for_address_bar(&typed(address)), "{address}");
+        }
+        // Without Return it only stands there; the rest is ordinary text.
+        for text in [
+            "youtube.com",
+            "hello\n",
+            "see youtube.com\n",
+            "me@example.com\n",
+            "version 1.2\n",
+            "3.14\n",
+            "\n",
+        ] {
+            assert!(!for_address_bar(&typed(text)), "{text}");
+        }
+    }
 
     /// The Mac client's cases (InstantClientTests.swift).
     #[test]

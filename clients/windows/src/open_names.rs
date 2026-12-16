@@ -64,6 +64,29 @@ pub fn folder(spoken: &str) -> Option<Folder> {
 }
 
 /// The browser, whichever it is.
+/// Does this program (its file name) have an address bar: a browser, or File Explorer.
+pub fn has_address_bar(exe: &str) -> bool {
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase();
+    matches!(
+        file.trim_end_matches(".exe"),
+        "msedge"
+            | "chrome"
+            | "firefox"
+            | "brave"
+            | "opera"
+            | "vivaldi"
+            | "arc"
+            | "chromium"
+            | "librewolf"
+            | "waterfox"
+            | "zen"
+            | "duckduckgo"
+            | "thorium"
+            | "iexplore"
+            | "explorer"
+    )
+}
+
 pub fn is_browser(spoken: &str) -> bool {
     matches!(
         core_words(spoken).join(" ").as_str(),
@@ -348,6 +371,8 @@ mod tests {
         assert_eq!(site("WhatsApp"), Some("https://web.whatsapp.com/"));
         assert_eq!(site("You Tube"), Some("https://www.youtube.com/"));
         assert_eq!(site("my bank"), None);
+        assert!(has_address_bar(r"C:\Program Files\Edge\msedge.exe") && has_address_bar(r"C:\Windows\explorer.exe"));
+        assert!(!has_address_bar(r"C:\Users\me\Code.exe") && !has_address_bar(""));
     }
 
     #[test]

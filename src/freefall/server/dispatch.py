@@ -331,6 +331,8 @@ RECOVERY_HINTS = {
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
     "in an app that is already open. For a website, open its full https:// address.",
+    "not_the_browser": "the window in front is not a browser, so the address would have been typed into another "
+    'app. Open the page with open "https://..." and its full address instead.',
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
@@ -355,9 +357,12 @@ def recoverable(error, mode):
     if not isinstance(error, str):
         return None
     code = error.split(":")[0].strip()
-    # In Drive too for a name nothing has: `open` uses no pointer or keys, and
-    # the planner can try the website or another name.
-    if mode not in ("background", "dry-run") and not (mode == "drive" and code == "open_not_found"):
+    # In Drive too for a name nothing has, and for an address meant for a
+    # browser that is not in front: nothing was posted, and the planner can
+    # open the website or another name.
+    if mode not in ("background", "dry-run") and not (
+        mode == "drive" and code in ("open_not_found", "not_the_browser")
+    ):
         return None
     return RECOVERY_HINTS.get(code)
 

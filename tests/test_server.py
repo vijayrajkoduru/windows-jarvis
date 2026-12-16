@@ -122,6 +122,7 @@ def test_nack_stops_pending_and_requires_fresh_frame():
             await until(ws, "computer.label.updated", label="Paused")
             await until(ws, "task.updated", state="stopped")
             assert not s.pending and s.job.done()
+            assert any("mouse or keyboard" in n for n in s.tasks.notes(next(iter(s.stopped))))
             await send(ws, "input.text.append", text="retry")
             await until(ws, "computer.label.updated", label="Thinking")
             # The ring stamps frames with SessionClock.now(), which on Windows

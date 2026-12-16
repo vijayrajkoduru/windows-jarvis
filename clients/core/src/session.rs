@@ -491,6 +491,14 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
+        if self.cfg.mode == Mode::Drive
+            && target.is_none()
+            && open::for_address_bar(&line)
+            && let Some(opener) = self.b.opener.as_mut()
+            && !opener.front_has_address_bar()
+        {
+            return Err(open::NOT_BROWSER.into());
+        }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
             .frames
@@ -697,7 +705,10 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // Opening uses no pointer or keys: the user's hand on the mouse does
+        // not cancel it.
+        let acts = |c: &WireCommand| !matches!(lines::parse(&c.line), Ok(Line::Open { .. }));
+        let busy = interrupts && (self.queue.iter().any(acts) || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),

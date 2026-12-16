@@ -25,8 +25,8 @@ use windows::Win32::UI::Shell::{
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetForegroundWindow, GetWindowTextW, IsIconic, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
+    AllowSetForegroundWindow, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
 };
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -335,6 +335,13 @@ impl WinOpener {
 }
 
 impl Opener for WinOpener {
+    fn front_has_address_bar(&mut self) -> bool {
+        // SAFETY: plain queries; a null or stale window gives process 0.
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        probe::image_path(pid).is_none_or(|exe| names::has_address_bar(&exe))
+    }
+
     fn find(&mut self, name: &str) -> Option<Found> {
         self.apps = on_shell_thread(LAUNCH_WAIT, installed).unwrap_or_default();
         let list: Vec<String> = self.apps.iter().map(|a| a.name.clone()).collect();

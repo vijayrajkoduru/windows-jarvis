@@ -861,6 +861,45 @@ impl Opener for FakeOpener {
         self.0.borrow_mut().push("target forward".into());
         Ok(())
     }
+    fn front_has_address_bar(&mut self) -> bool {
+        !self.0.borrow().iter().any(|s| s == "an editor is in front")
+    }
+}
+
+#[test]
+fn an_address_is_never_typed_into_another_app() {
+    let front = Rc::new(RefCell::new(Vec::new()));
+    let (mut c, mut brain, h) = session_with(Mode::Drive, false, Some(Box::new(FakeOpener(front.clone()))));
+    c.cfg.drive_consent = true;
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    let lines = |line: &str| json!([{"cmd_id": "c1", "line": line, "frame_seq": 1, "mode": "drive"}]);
+    front.borrow_mut().push("an editor is in front".into());
+    for line in ["press control+l", "type \"youtube.com\\n\""] {
+        let r = command(&mut brain, &mut c, lines(line));
+        assert_eq!(r[0]["error"], json!("not_the_browser"), "{line}");
+    }
+    assert!(h.posted.borrow().is_empty());
+    let r = command(&mut brain, &mut c, lines("type \"hello\""));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    front.borrow_mut().clear();
+    let r = command(&mut brain, &mut c, lines("press control+l"));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+}
+
+#[test]
+fn the_users_mouse_does_not_cancel_an_open() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let (mut c, mut brain, _) = session_with(Mode::Drive, false, Some(Box::new(FakeOpener(opened.clone()))));
+    c.cfg.drive_consent = true;
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "open \"Notepad\"", "frame_seq": 1, "mode": "drive"}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(*opened.borrow(), ["notepad-id front=true"]);
 }
 
 #[test]
