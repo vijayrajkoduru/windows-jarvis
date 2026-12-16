@@ -9,17 +9,24 @@ op run_task). "Jarvis" alone waits a few seconds for the task; "Jarvis, stop"
 stops the running task. Everything else is dropped at once: it is never
 stored, logged or sent anywhere.
 
+A small sign above the clock shows that it listens: bars that move with the
+microphone, then Listening, Understanding, and what it understood. It never
+takes focus or clicks, is left out of screen captures, and hides while a
+full-screen app runs and there is nothing to say.
+
 Nothing leaves this PC: audio goes only to the loopback Whisper server, the
 task only to the loopback brain. The control token is read per request and
 never logged.
 
     pythonw jarvis_ears.py                 # listen (started at sign-in)
     python jarvis_ears.py --wav file.wav   # run a recording through it, send nothing
+    python jarvis_ears.py --show-sign      # show each state of the sign, then quit
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import io
 import json
 import logging
@@ -28,6 +35,7 @@ import queue
 import re
 import socket
 import sys
+import threading
 import time
 import urllib.request
 import uuid
@@ -53,8 +61,8 @@ LOG_FILE = HOME / "jarvis.log"
 GUARD_PORT = 48179  # one listener per user session
 
 WAKE = re.compile(
-    r"^\W*(?:(?:hey|hi|hay|okay|ok|oh|a)\W+)?"
-    r"(?:jarvis|jarvice|jarvas|jarves|jervis|javis|jarvi)\b[\s,.!?:;'\"-]*(.*)$",
+    r"^\W*(?:(?:hey|hi|hay|hello|hallo|okay|ok|oh|a)\W+)?"
+    r"(?:jarvis|jarvice|jarvas|jarves|jervis|javis|jarvi|jarvish|jarwis|jarbis|garvis|zarvis|charvis)\b[\s,.!?:;'\"-]*(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 STOP = re.compile(r"^\W*(?:stop|stop it|cancel|halt|that'?s enough)\W*$", re.IGNORECASE)
@@ -81,11 +89,12 @@ class Cutter:
         self.loud_run = 0
         self.quiet_run = 0
         self.active = False
+        self.level = -90.0  # dBFS of the last block
 
     def feed(self, x: np.ndarray) -> np.ndarray | None:
         """One block in; a finished stretch (int16, the input's rate) or None."""
         level = float(np.sqrt(np.mean((x.astype(np.float32) / 32768.0) ** 2))) + 1e-9
-        db = 20.0 * np.log10(level)
+        db = self.level = float(20.0 * np.log10(level))
         loud = db > max(self.floor + 15.0, -48.0)
         if not self.active:
             if loud:
@@ -168,10 +177,172 @@ def beep(kind: str) -> None:
         pass
 
 
+class Sign:
+    """The sign above the clock. `show` and `level` may be used from any
+    thread; `run` draws, on the main thread, until `close`."""
+
+    # state: (text color, bar color, seconds it stays; None: until the next)
+    LOOKS = {
+        "idle": ("#B9B4A6", "#B8860B", None),
+        "hearing": ("#FFFFFF", "#FFC62E", None),
+        "thinking": ("#FFFFFF", "#FFC62E", None),
+        "wake": ("#FFFFFF", "#29D3FF", FOLLOW_S),
+        "sent": ("#FFFFFF", "#3DDC84", 5.0),
+        "stopped": ("#FFFFFF", "#3DDC84", 3.0),
+        "missed": ("#B9B4A6", "#B8860B", 2.5),
+        "error": ("#FFFFFF", "#FF5A4F", 7.0),
+        "nomic": ("#FFFFFF", "#FF5A4F", None),
+    }
+    IDLE = 'Say "Jarvis"'
+    BACK = "#0E0F1A"
+
+    def __init__(self, in_captures: bool = False):
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        try:  # sharp text on scaled displays
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except (AttributeError, OSError):
+            pass
+        self.level = -90.0  # dBFS of the last block
+        self.notes: queue.Queue[tuple[str, str] | None] = queue.Queue()
+        self.state, self.text, self.until = "idle", self.IDLE, None
+        self.bars = [0.0] * 5
+        self.drawn: tuple | None = None
+        self.hidden = False
+        self.ticks = 0
+        self.root = root = tk.Tk()
+        root.withdraw()
+        root.overrideredirect(True)
+        root.configure(bg=self.BACK)
+        root.attributes("-topmost", True, "-alpha", 0.94)
+        self.scale = root.winfo_fpixels("1i") / 96.0
+        self.font = tkfont.Font(family="Segoe UI Semibold", size=-round(15 * self.scale))
+        self.canvas = tk.Canvas(root, bg=self.BACK, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        root.update_idletasks()
+        self._style(in_captures)
+        self._draw()
+        root.deiconify()
+
+    def _style(self, in_captures: bool) -> None:
+        """Never focused, clicked or listed in Alt+Tab; round corners; not in captures."""
+        user32 = ctypes.windll.user32
+        self.hwnd = ctypes.c_void_p(int(self.root.wm_frame(), 16))
+        get, put = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
+        get.restype, put.argtypes = ctypes.c_ssize_t, [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        # WS_EX_LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
+        put(self.hwnd, -20, get(self.hwnd, -20) | 0x80000 | 0x20 | 0x8000000 | 0x80)
+        if not in_captures:
+            user32.SetWindowDisplayAffinity(self.hwnd, 0x11)  # WDA_EXCLUDEFROMCAPTURE
+        corner = ctypes.c_int(2)  # DWMWCP_ROUND (Windows 11; ignored before)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(self.hwnd, 33, ctypes.byref(corner), 4)
+
+    def show(self, state: str, text: str) -> None:
+        self.notes.put((state, text))
+
+    def idle(self) -> None:
+        self.show("idle", self.IDLE)
+
+    def close(self) -> None:
+        self.notes.put(None)
+
+    def run(self) -> None:
+        self._tick()
+        self.root.mainloop()
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        while True:
+            try:
+                note = self.notes.get_nowait()
+            except queue.Empty:
+                break
+            if note is None:
+                self.root.destroy()
+                return
+            self.state, self.text = note
+            stay = self.LOOKS[self.state][2]
+            self.until = now + stay if stay else None
+        if self.until and now >= self.until:
+            self.state, self.text, self.until = "idle", self.IDLE, None
+        # -55 dBFS and below is rest, -15 is full height.
+        loud = min(1.0, max(0.0, (self.level + 55.0) / 40.0))
+        if self.state == "thinking":
+            self.bars = [0.25 + 0.6 * (int(now * 8) % 5 == i) for i in range(5)]
+        else:
+            shape = (0.55, 0.85, 1.0, 0.85, 0.55)
+            self.bars = [max(loud * s, b * 0.78) for s, b in zip(shape, self.bars)]
+        self.ticks += 1
+        if self.ticks % 10 == 0:
+            self._make_room()
+        self._draw()
+        self.root.after(50, self._tick)
+
+    def _make_room(self) -> None:
+        """Hide while a full-screen app runs (a film, a game, slides) unless
+        there is something to say; else stay above the other windows."""
+        busy = ctypes.c_int(0)
+        ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(busy))
+        hide = self.state == "idle" and busy.value in (2, 3, 4)
+        if hide != self.hidden:
+            self.hidden = hide
+            (self.root.withdraw if hide else self.root.deiconify)()
+        if not hide:
+            # HWND_TOPMOST, no move, size or focus
+            ctypes.windll.user32.SetWindowPos(self.hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+
+    def _draw(self) -> None:
+        heights = tuple(round(b * 10) for b in self.bars)
+        look = (self.state, self.text, heights)
+        if look == self.drawn:
+            return
+        s, c = self.scale, self.canvas
+        color, bar, _ = self.LOOKS[self.state]
+        text = self.text if len(self.text) <= 60 else self.text[:59] + "\u2026"
+        h = round(38 * s)
+        left = round(46 * s)
+        w = left + self.font.measure(text) + round(16 * s)
+        if self.drawn is None or self.drawn[:2] != look[:2]:
+            from ctypes import wintypes
+
+            area = wintypes.RECT()
+            ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)  # SPI_GETWORKAREA
+            gap = round(12 * s)
+            self.root.geometry(f"{w}x{h}+{area.right - w - gap}+{area.bottom - h - gap}")
+        c.delete("all")
+        for i, b in enumerate(self.bars):
+            x = round((16 + i * 5) * s)
+            half = max(2 * s, b * 12 * s)
+            c.create_line(x, h / 2 - half, x, h / 2 + half, fill=bar, width=max(2, round(3 * s)), capstyle="round")
+        c.create_text(left, h / 2, text=text, anchor="w", fill=color, font=self.font)
+        self.drawn = look
+
+
+class NoSign:
+    """In place of the sign: for --wav, and when no window can be made."""
+
+    level = -90.0
+
+    def show(self, state: str, text: str) -> None:
+        pass
+
+    def idle(self) -> None:
+        pass
+
+
 class Jarvis:
-    def __init__(self, send: bool = True):
+    def __init__(self, send: bool = True, sign: Sign | NoSign | None = None):
         self.send = send
+        self.sign = sign or NoSign()
         self.waiting_until = 0.0
+
+    def rest(self) -> None:
+        """The sign between stretches: still waiting for the task, or idle."""
+        if time.monotonic() < self.waiting_until:
+            self.sign.show("wake", "Yes? Tell me what to do")
+        else:
+            self.sign.idle()
 
     def decide(self, text: str, now: float) -> tuple[str, str] | None:
         """("wake" | "stop" | "task", task text), or None: not for JARVIS."""
@@ -191,39 +362,58 @@ class Jarvis:
             return ("stop", "")
         return ("task", cmd)
 
-    def hear(self, pcm16: np.ndarray) -> tuple[str, str] | None:
+    def hear(self, pcm16: np.ndarray, spoken_at: float | None = None) -> tuple[str, str] | None:
+        """`spoken_at`: when the speech began (monotonic), so an answer begun
+        inside the wait after "Jarvis" counts however long it took."""
+        self.sign.show("thinking", "Understanding\u2026")
         try:
             text = transcribe(pcm16)
         except Exception as exc:
             log.warning("speech server unreachable (%s)", type(exc).__name__)
+            self.sign.show("error", "Speech recognition is not running")
             return None
-        what = self.decide(text, time.monotonic())
+        what = self.decide(text, time.monotonic() if spoken_at is None else spoken_at)
         if what is None:
+            if NOISE.match(text):
+                self.rest()
+            else:
+                self.sign.show("missed", 'Start with "Jarvis"')
             return None  # not addressed to JARVIS: dropped, never logged
         kind, cmd = what
         log.info("heard: %s %s", kind, cmd)
         if not self.send:
             return what
         if kind == "wake":
+            # The wait starts when it is shown, not when the word was said.
+            self.waiting_until = time.monotonic() + FOLLOW_S
+            self.sign.show("wake", "Yes? Tell me what to do")
             beep("wake")
             return what
         try:
             reply = control("stop") if kind == "stop" else control("run_task", text=cmd)
         except FileNotFoundError:
             log.warning("the app is not running (no control file)")
+            self.sign.show("error", "JARVIS is not running: open it from the Start menu")
             beep("error")
             return what
         except Exception as exc:
             log.warning("could not reach the app: %s", type(exc).__name__)
+            self.sign.show("error", "JARVIS is not running: open it from the Start menu")
             beep("error")
             return what
         if reply.get("offline"):
             log.warning("the app's brain has no app connected")
+            self.sign.show("error", "JARVIS is not connected: open it from the Start menu")
             beep("error")
         elif "error" in reply:
             log.warning("the app refused: %s", reply["error"])
+            self.sign.show("error", "JARVIS could not start that")
             beep("error")
         else:
+            if kind == "stop":
+                self.sign.show("stopped", "Stopped")
+            else:
+                self.sign.show("sent", f"On it: {cmd}")
             beep("sent")
         return what
 
@@ -257,24 +447,59 @@ def listen(jarvis: Jarvis) -> None:
                 channels=1,
                 dtype="int16",
                 blocksize=block,
-                callback=lambda data, frames, t, status: blocks.put(data[:, 0].copy()),
+                callback=lambda data, frames, t, status, put=blocks.put: put(data[:, 0].copy()),
             ):
-                log.info("listening for \"Jarvis\" (microphone at %d Hz)", rate)
+                log.info('listening for "Jarvis" (microphone at %d Hz)', rate)
+                jarvis.sign.idle()
                 cutter = Cutter()
+                began = 0.0
                 while True:
-                    stretch = cutter.feed(blocks.get())
+                    was = cutter.active
+                    # No sound at all for 5 s: the microphone is gone.
+                    stretch = cutter.feed(blocks.get(timeout=5))
+                    jarvis.sign.level = cutter.level
+                    if cutter.active and not was:
+                        began = time.monotonic() - blocks.qsize() * BLOCK_S
+                        jarvis.sign.show("hearing", "Listening\u2026")
                     if stretch is not None:
-                        jarvis.hear(to_16k(stretch, rate))
+                        jarvis.hear(to_16k(stretch, rate), began)
+                    elif was and not cutter.active:  # too short to be speech
+                        jarvis.rest()
         except Exception as exc:
+            jarvis.sign.level = -90.0
+            jarvis.sign.show("nomic", "No microphone: JARVIS cannot hear")
             log.warning("microphone stopped (%s); trying again in 5 s", type(exc).__name__)
             time.sleep(5)
+
+
+def show_states(sign: Sign) -> None:
+    """Each state for a moment, with moving bars (--show-sign)."""
+    for state, text in (
+        ("idle", Sign.IDLE),
+        ("hearing", "Listening\u2026"),
+        ("thinking", "Understanding\u2026"),
+        ("wake", "Yes? Tell me what to do"),
+        ("sent", "On it: open Notepad"),
+        ("missed", 'Start with "Jarvis"'),
+        ("error", "JARVIS is not running: open it from the Start menu"),
+    ):
+        sign.show(state, text)
+        sign.level = -20.0 if state == "hearing" else -50.0
+        time.sleep(1.5)
+    sign.close()
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--wav", type=Path, help="run a recording through the listener instead of the microphone")
     ap.add_argument("--send", action="store_true", help="with --wav: also send what it hears to the app")
+    ap.add_argument("--show-sign", action="store_true", help="show each state of the on-screen sign, then quit")
     args = ap.parse_args()
+    if args.show_sign:
+        sign = Sign(in_captures=True)
+        threading.Thread(target=show_states, args=(sign,), daemon=True).start()
+        sign.run()
+        return 0
     HOME.mkdir(parents=True, exist_ok=True)
     if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1_000_000:
         LOG_FILE.unlink()
@@ -291,7 +516,14 @@ def main() -> int:
     except OSError:
         log.info("already listening in this session")
         return 0
-    listen(Jarvis())
+    try:
+        sign = Sign()
+    except Exception as exc:  # no desktop or no Tk: still listen
+        log.warning("no on-screen sign (%s)", type(exc).__name__)
+        listen(Jarvis())
+        return 0
+    threading.Thread(target=listen, args=(Jarvis(sign=sign),), daemon=True).start()
+    sign.run()
     return 0
 
 

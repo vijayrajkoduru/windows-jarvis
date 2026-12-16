@@ -133,7 +133,9 @@ in the menu bar. It has no console window.
   app starts), Ctrl+Space is never watched and stays the other apps' own;
   talking is then by the wake word: say "Jarvis" and the task
   (`jarvis/jarvis_ears.py`, a local listener that hands tasks to the
-  running brain). The pill at the
+  running brain). Its sign above the clock shows that it listens: bars that
+  move with the microphone, then Listening, Understanding and what it
+  understood, or why it could not. The app's own pill at the
   bottom of the screen says Listening, Thinking, Working, Waiting for you,
   Done or Stopped, and the brain's replies show above it. The pill is left out
   of screen captures (`WDA_EXCLUDEFROMCAPTURE`), never takes focus and lets
