@@ -72,6 +72,18 @@ UNFINISHED = re.compile(
     r"\b(?:and|then|type|write|search for|look for|named|to|the|it says)$",
     re.IGNORECASE,
 )
+# "open Notepad and type hello": two commands the brain runs without a model.
+OPEN_TYPE = re.compile(
+    r"^(?:please\s+|can you\s+|could you\s+)*open\s+(?:the\s+|my\s+)?([\w .'&+-]{1,40}?)(?:\s+app)?,?\s+and\s+(?:then\s+)?"
+    r"(?:type|write)(?:\s+in\s+it|\s+there)?[\s,:]+(.+?)(?:\s+(?:in|into|on)\s+(?:it|there))?$",
+    re.IGNORECASE | re.DOTALL,
+)
+# Words to compose, or more steps after them: a task for the model.
+COMPOSE = re.compile(
+    r"^(?:a|an|the|my|some|this|that|something|anything|about|it|what|whatever)\b"
+    r"|\b(?:and|then)\s+(?:then\s+)?(?:press|hit|save|click|close|send|open|search|go|delete|select|copy|make|print)\b",
+    re.IGNORECASE,
+)
 # What Whisper writes for noise or silence; never a task.
 NOISE = re.compile(
     r"^\W*(?:\[[^\]]*\]|\([^)]*\)|thank you\W*|thanks for watching\W*|you|bye\W*|okay\W*|)\W*$", re.IGNORECASE
@@ -171,6 +183,48 @@ def control(op: str, **args) -> dict:
                 break
             data += chunk
     return json.loads(data.decode("utf-8") or "{}")
+
+
+def in_front() -> tuple[int, str]:
+    """The window input goes to: its handle, and its title and program."""
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    hwnd = user32.GetForegroundWindow() or 0
+    title = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(ctypes.c_void_p(hwnd), title, 256)
+    pid = ctypes.c_ulong(0)
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    program, size = ctypes.create_unicode_buffer(512), ctypes.c_ulong(512)
+    process = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if process:
+        kernel32.QueryFullProcessImageNameW(ctypes.c_void_p(process), 0, program, ctypes.byref(size))
+        kernel32.CloseHandle(ctypes.c_void_p(process))
+    return hwnd, f"{title.value} {Path(program.value).stem}".lower()
+
+
+def wait_in_front(app: str, go_on, timeout: float = 8.0, steady: float = 0.8) -> bool:
+    """Until a window of `app` has stayed in front for `steady` seconds."""
+    name, end = app.lower(), time.monotonic() + timeout
+    seen, since = 0, time.monotonic()
+    while time.monotonic() < end and go_on():
+        hwnd, what = in_front()
+        if hwnd != seen or name not in what:
+            seen, since = hwnd, time.monotonic()
+        elif time.monotonic() - since >= steady:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def finished(reply: dict, go_on, timeout: float = 20.0) -> bool:
+    """Until the task in a run_task `reply` ends; True when it was done."""
+    task = reply.get("value") or {}
+    end = time.monotonic() + timeout
+    while task.get("state") == "active" and time.monotonic() < end and go_on():
+        time.sleep(0.1)
+        task = control("task_status", id=task["task_id"]).get("value") or {}
+    return task.get("state") == "done"
 
 
 def beep(kind: str) -> None:
@@ -342,6 +396,7 @@ class Jarvis:
         self.sign = sign or NoSign()
         self.waiting_until = 0.0
         self.begun = ""  # a task cut off in the middle, waiting for its end
+        self.request = 0  # counts stops and tasks: a later one ends open_and_type
 
     def ask(self) -> None:
         """Wait for the task, or for the rest of it, and say so."""
@@ -412,18 +467,50 @@ class Jarvis:
             self.ask()
             beep("wake")
             return what
+        self.request += 1
+        both = OPEN_TYPE.match(cmd) if kind == "task" else None
+        if both and not COMPOSE.search(both[2]):
+            self.sign.show("sent", f"On it: {cmd}")
+            beep("sent")
+            work = threading.Thread(target=self.open_and_type, args=(both[1], both[2], self.request), daemon=True)
+            work.start()
+            return what
+        self.ask_app(kind, cmd)
+        return what
+
+    def open_and_type(self, app: str, words: str, request: int) -> None:
+        """Both steps without a model: open, see the app in front, type. When
+        the app does not come to the front, the model does the typing."""
+
+        def go_on() -> bool:
+            return request == self.request
+
+        try:
+            if not finished(control("run_task", text=f"open {app}"), go_on):
+                return  # stopped, or the app said why it did not open
+            there = wait_in_front(app, go_on)
+            if not go_on():
+                return
+            words = words.replace('"', "'").replace("\n", " ")
+            log.info("typing %s", "directly" if there else "with the model: the app is not in front")
+            control("run_task", text=f'type "{words}"' if there else f'type "{words}" in {app}')
+        except Exception as exc:
+            log.warning("could not finish: %s", type(exc).__name__)
+            self.sign.show("error", "JARVIS could not finish that")
+
+    def ask_app(self, kind: str, cmd: str) -> None:
         try:
             reply = control("stop") if kind == "stop" else control("run_task", text=cmd)
         except FileNotFoundError:
             log.warning("the app is not running (no control file)")
             self.sign.show("error", "JARVIS is not running: open it from the Start menu")
             beep("error")
-            return what
+            return
         except Exception as exc:
             log.warning("could not reach the app: %s", type(exc).__name__)
             self.sign.show("error", "JARVIS is not running: open it from the Start menu")
             beep("error")
-            return what
+            return
         if reply.get("offline"):
             log.warning("the app's brain has no app connected")
             self.sign.show("error", "JARVIS is not connected: open it from the Start menu")
@@ -438,7 +525,6 @@ class Jarvis:
             else:
                 self.sign.show("sent", f"On it: {cmd}")
             beep("sent")
-        return what
 
 
 def run_wav(path: Path, jarvis: Jarvis) -> None:
