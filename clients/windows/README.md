@@ -135,7 +135,11 @@ in the menu bar. It has no console window.
   (`jarvis/jarvis_ears.py`, a local listener that hands tasks to the
   running brain). Its sign at the top middle of the screen shows that it listens: bars that
   move with the microphone, then Listening, Understanding and what it
-  understood, or why it could not. The app's own pill at the
+  understood, or why it could not. Window commands ("keep File Explorer on the
+  right side", "put the browser on the left", "move this to the other screen",
+  "maximize this", "minimize this") run in the listener at once, without a
+  model, a key or a click (`jarvis/jarvis_windows.py`, which must be next to
+  it); a window that is not open goes to the model. The app's own pill at the
   bottom of the screen says Listening, Thinking, Working, Waiting for you,
   Done or Stopped, and the brain's replies show above it. The pill is left out
   of screen captures (`WDA_EXCLUDEFROMCAPTURE`), never takes focus and lets

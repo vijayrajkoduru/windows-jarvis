@@ -44,6 +44,7 @@ import wave
 from collections import deque
 from pathlib import Path
 
+import jarvis_windows
 import numpy as np
 
 RATE = 16_000  # what Whisper takes
@@ -69,7 +70,8 @@ WAKE = re.compile(
 STOP = re.compile(r"^\W*(?:stop|stop it|cancel|halt|that'?s enough)\W*$", re.IGNORECASE)
 # A task that stops here is not finished ("open Notepad and type"): wait for the rest.
 UNFINISHED = re.compile(
-    r"\b(?:and|then|type|write|search for|look for|named|to|the|it says)$",
+    r"\b(?:and|then|type|write|search for|look for|named|to|the|it says)$"
+    r"|^keep(?:\s+\w+){1,3}$|^(?:move|put|shift|place)\s+(?:this|it)$",
     re.IGNORECASE,
 )
 # "open Notepad and type hello": two commands the brain runs without a model.
@@ -468,6 +470,8 @@ class Jarvis:
             beep("wake")
             return what
         self.request += 1
+        if kind == "task" and self.place_window(cmd):
+            return what
         both = OPEN_TYPE.match(cmd) if kind == "task" else None
         if both and not COMPOSE.search(both[2]):
             self.sign.show("sent", f"On it: {cmd}")
@@ -478,6 +482,44 @@ class Jarvis:
         self.ask_app(kind, cmd)
         return what
 
+    def place_window(self, cmd: str) -> bool:
+        """A command that puts a window somewhere, done here at once. False:
+        not one, or no such window is open (the model may find or open it)."""
+        asked = jarvis_windows.parse(cmd)
+        if asked is None:
+            return False
+        place, name = asked
+        desktop = jarvis_windows.Desktop()
+        hwnd = desktop.find(name)
+        if hwnd is None:
+            if name:
+                return False
+            self.sign.show("error", "Click the window first, or say its name")
+            beep("error")
+            return True
+        if desktop.place(hwnd, place):
+            self.sign.show("sent", f"Done: {cmd}")
+            beep("sent")
+        else:
+            log.warning("the window did not move")
+            self.sign.show("error", "Windows did not let me move that window")
+            beep("error")
+        return True
+
+    def refused(self, reply: dict) -> bool:
+        """Say why the app did not take a request; False when it did."""
+        if reply.get("offline"):
+            log.warning("the app's brain has no app connected")
+            self.sign.show("error", "JARVIS is not connected: open it from the Start menu")
+        elif "error" in reply:
+            log.warning("the app refused: %s", reply["error"])
+            busy = "busy" in str(reply["error"])
+            self.sign.show("error", 'Still busy. Say "Jarvis, stop" first' if busy else "JARVIS could not start that")
+        else:
+            return False
+        beep("error")
+        return True
+
     def open_and_type(self, app: str, words: str, request: int) -> None:
         """Both steps without a model: open, see the app in front, type. When
         the app does not come to the front, the model does the typing."""
@@ -486,7 +528,8 @@ class Jarvis:
             return request == self.request
 
         try:
-            if not finished(control("run_task", text=f"open {app}"), go_on):
+            reply = control("run_task", text=f"open {app}")
+            if self.refused(reply) or not finished(reply, go_on):
                 return  # stopped, or the app said why it did not open
             there = wait_in_front(app, go_on)
             if not go_on():
@@ -511,15 +554,7 @@ class Jarvis:
             self.sign.show("error", "JARVIS is not running: open it from the Start menu")
             beep("error")
             return
-        if reply.get("offline"):
-            log.warning("the app's brain has no app connected")
-            self.sign.show("error", "JARVIS is not connected: open it from the Start menu")
-            beep("error")
-        elif "error" in reply:
-            log.warning("the app refused: %s", reply["error"])
-            self.sign.show("error", "JARVIS could not start that")
-            beep("error")
-        else:
+        if not self.refused(reply):
             if kind == "stop":
                 self.sign.show("stopped", "Stopped")
             else:

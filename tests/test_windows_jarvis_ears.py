@@ -2,15 +2,18 @@
 what the on-screen sign says. Needs numpy, which only the listener uses."""
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("numpy")
 PATH = Path(__file__).resolve().parents[1] / "clients/windows/jarvis/jarvis_ears.py"
+sys.path.insert(0, str(PATH.parent))
 spec = importlib.util.spec_from_file_location("jarvis_ears", PATH)
 ears = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ears)
+win = ears.jarvis_windows
 
 
 class FakeSign(ears.NoSign):
@@ -136,6 +139,107 @@ def test_a_task_cut_off_in_the_middle_waits_for_its_end(monkeypatch):
 @pytest.mark.parametrize("task", ["zoom in", "turn the sound on", "close that", "what is this called", "click search"])
 def test_a_finished_task_is_not_held_back(monkeypatch, task):
     assert hear(monkeypatch, f"Jarvis, {task}.")[1] == [("run_task", task)]
+
+
+@pytest.mark.parametrize(
+    "said, place, what",
+    [
+        ("keep File Explorer on the right side", "right", "File Explorer"),
+        ("keep the file explorer in right side", "right", "the file explorer"),
+        ("keep the browser one side", "left", "the browser"),
+        ("keep the home explorer in another segment", "other", "the home explorer"),
+        ("Give this phone in another side", "other", ""),
+        ("move this to the left", "left", ""),
+        ("put WhatsApp on the left half of the screen", "left", "WhatsApp"),
+        ("can you move this window to the other screen", "screen", ""),
+        ("maximize this", "full", ""),
+        ("maximise", "full", ""),
+        ("make Chrome full screen", "full", "Chrome"),
+        ("minimize the browser", "hide", "the browser"),
+        ("keep right side", "right", ""),
+    ],
+)
+def test_window_commands_are_understood(said, place, what):
+    assert win.parse(said) == (place, what)
+
+
+@pytest.mark.parametrize(
+    "said", ["open Notepad", "put some music on", "move the file to Documents", "send a message to Anna", "turn right"]
+)
+def test_other_commands_are_not_window_commands(said):
+    assert win.parse(said) is None
+
+
+def test_a_window_is_found_by_the_name_people_use():
+    assert win.wanted("the home explorer", "Home - File Explorer", "explorer")
+    assert win.wanted("File Explorer", "Home", "explorer")
+    assert win.wanted("the browser", "YouTube - Profile 1", "msedge")
+    assert win.wanted("WhatsApp", "WhatsApp", "ApplicationFrameHost")
+    assert not win.wanted("the browser", "Browser notes", "notepad")
+    assert not win.wanted("the window", "Anything", "any")
+
+
+def test_the_halves_of_a_screen():
+    work = (1920, 0, 3840, 1040)
+    assert win.slot("left", work, work) == (1920, 0, 2880, 1040)
+    assert win.slot("right", work, work) == win.slot("other", work, work) == (2880, 0, 3840, 1040)
+    assert win.slot("other", work, (2880, 0, 3840, 1040)) == (1920, 0, 2880, 1040)
+    # wider than half, at the right edge: still the right side
+    assert win.slot("other", work, (2638, 0, 3840, 1040)) == (1920, 0, 2880, 1040)
+
+
+def test_a_window_is_fitted_until_it_is_where_it_was_asked(monkeypatch):
+    """Windows enlarges an old program whose invisible border touches a screen
+    with another scale: then the window stays wholly inside its own."""
+    work, box = (0, 0, 1920, 1020), [300, 200, 800, 500]
+    d = object.__new__(win.Desktop)
+
+    def set_pos(_h, _after, x, y, w, t, flags):
+        if flags & 1:  # only moved
+            w, t = box[2] - box[0], box[3] - box[1]
+        elif x + w > 1920:
+            w, t = w * 3 // 2, t * 5 // 4
+        box[:] = [x, y, x + w, y + t]
+
+    d.user32 = type("U", (), {"SetWindowPos": staticmethod(set_pos)})
+    d._outer = lambda _h: tuple(box)
+    d.seen = lambda _h: (box[0] + 9, box[1], box[2] - 9, box[3] - 9)
+    monkeypatch.setattr(win.Desktop, "_until", staticmethod(lambda done, _timeout=0: done()))
+    assert d._fit(1, (960, 0, 1920, 1020), work)
+    assert d.seen(1) == (960, 0, 1911, 1011)
+
+
+class FakeDesktop:
+    open_windows = {"": 1, "File Explorer": 2}
+    moves = True
+    placed = []
+
+    def find(self, what):
+        return self.open_windows.get(what)
+
+    def place(self, hwnd, place):
+        self.placed.append((hwnd, place))
+        return self.moves
+
+
+def test_a_window_command_runs_here_and_a_closed_window_goes_to_the_model(monkeypatch):
+    monkeypatch.setattr(win, "Desktop", FakeDesktop)
+    monkeypatch.setattr(FakeDesktop, "placed", [])
+    assert hear(monkeypatch, "Jarvis, keep File Explorer on the right side.")[:2] == (["sent"], [])
+    states, sent, seen = hear(monkeypatch, "Jarvis, keep this home", "on the left side")
+    assert (states, sent) == (["wake", "sent"], []) and seen[1][1] == "Go on: keep this home\u2026"
+    assert FakeDesktop.placed == [(2, "right"), (1, "left")]
+    assert hear(monkeypatch, "Jarvis, keep Paint on the left")[1] == [("run_task", "keep Paint on the left")]
+    monkeypatch.setattr(FakeDesktop, "moves", False)
+    assert hear(monkeypatch, "Jarvis, maximize this")[0] == ["error"]
+    monkeypatch.setattr(FakeDesktop, "open_windows", {})
+    assert hear(monkeypatch, "Jarvis, maximize this")[:2] == (["error"], [])
+
+
+def test_a_busy_app_says_how_to_stop_it(monkeypatch):
+    for task in ("open Chrome", "open Notepad and type hello"):
+        seen = hear(monkeypatch, f"Jarvis, {task}", reply={"error": "busy, stop the active task first"})[2]
+        assert seen[-1] == ("error", 'Still busy. Say "Jarvis, stop" first')
 
 
 def test_stop_and_a_closed_app_are_shown(monkeypatch):
