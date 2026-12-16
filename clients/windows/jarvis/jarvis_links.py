@@ -9,7 +9,8 @@ never in this file:
     {"My Channel": {"heard": "my (?:channel|chanel)", "open": "https://..."}}
 
 `heard` is a regular expression for how the recognisers write the name; `open`
-(optional) is what "open My Channel" opens.
+(optional) is what "open My Channel" opens: an address, or an app's name as the
+Start menu has it.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote_plus
 
 YOUTUBE = "https://www.youtube.com/results?search_query="
@@ -35,7 +37,7 @@ _TUBE = re.compile(r"\byou\s?tube\b", re.IGNORECASE)
 _GOOGLE = re.compile(r"\bgoogle\b", re.IGNORECASE)
 _BROWSER = re.compile(r"\b(?:the\s+|my\s+)?(?:browser|internet)\b", re.IGNORECASE)
 # Between the site and what to look for.
-_GLUE = r"(?:open(?:ed)?|go\s+to|and|then|with|for|in|on|the|my|channel|site|website|search(?:ed)?|find|look|show|me|it|to|of|google)"
+_GLUE = r"(?:open(?:ed)?|go\s+to|and|then|with|for|in|on|the|my|channel|site|website|search(?:ed)?|find|look|show|load|lord|me|it|to|of|google)"
 _EDGES = re.compile(rf"^(?:{_GLUE}\b[\s,.]*)+|(?:[\s,.]*\b{_GLUE})+$", re.IGNORECASE)
 # More to do than open a page: a task for the model.
 _MORE = re.compile(
@@ -49,16 +51,23 @@ _SITES = re.compile(
     re.IGNORECASE,
 )
 _CHANNEL = re.compile(r"\bchann?el\b", re.IGNORECASE)
-_PLAY = re.compile(
-    r"[\s,.]*(?:\b(?:and|then)\s+)*\bplay(?:ing)?\s+(?:(?:a|an|one|any|some|the)\s+)?videos?\W*$", re.IGNORECASE
-)
-# Not "play this video", "play the next video": those are on the page in front.
-_PLAY_WHAT = re.compile(
-    r"^(?:please\s+)?play\s+(?:me\s+)?(?:(?:a|an|one|any|some|the)\s+)?"
-    r"(?!(?:a|an|one|any|some|the|this|that|it|my|our|next|previous|first|second|third|last|latest|newest|same|videos?|song|music)\b)"
-    r"(?P<what>\w[\w '&+-]{2,60}?)\s+videos?(?:\s+(?:on|in|from)\s+you\s?tube)?\W*$",
+_PLAY = re.compile(r"\bplay(?:ing|ed)?\b", re.IGNORECASE)
+_VIDEO = re.compile(r"\bvideos?\b", re.IGNORECASE)
+_NEAR = re.compile(r"\bnear(?=\s+(?:a\s+)?videos?$)", re.IGNORECASE)  # "play" at times
+# "Open a tab and go to My Channel and play a video from that channel".
+_THAT_CHANNEL = re.compile(r"\b(?:that|this|the\s+same)\s+channel\b|\ba\s+(?:new\s+)?tab\b", re.IGNORECASE)
+_NEWEST = re.compile(r"\b(?:latest|newest|recent|new)\b", re.IGNORECASE)
+_PLAY_GLUE = r"(?:me|a|an|any|some|one|the|my|your|from|in|on|of|at|with|by|and|then|please|near|channel|videos?)"
+_PLAY_EDGES = re.compile(rf"^(?:{_PLAY_GLUE}\b[\s,.]*)+|(?:[\s,.]*\b{_PLAY_GLUE})+$", re.IGNORECASE)
+# On the page in front, or no video's name: the model sees what is meant.
+_NOT_A_NAME = re.compile(
+    r"^(?:this|that|these|it|its|our|next|previous|first|second|third|last|same|other|another|again|pause|button"
+    r"|songs?|music|games?|movies?|something|anything|browser|history)\b|\b(?:and|then|click|press|type|close|button|tab|playlist)\b",
     re.IGNORECASE,
 )
+_LISTED = re.compile(r"^https://www\.youtube\.com/(?:@|channel/|c/|user/)[^/?#]+/?$")
+# The Telugu "cheyi" (do) after an English request, as Whisper writes it.
+_CHEYI = re.compile(r"(?:[\s,.!]+(?:ciao|bye|chey\w{0,2}|chai|jay|chay))+\W*$", re.IGNORECASE)
 _ADDRESS = re.compile(
     r"^(?:https?://)?(?:[a-z0-9-]+\.)+(?:com|in|org|net|io|ai|dev|co|gov|edu)(?:/\S*)?$", re.IGNORECASE
 )
@@ -86,9 +95,23 @@ class Names:
             text = heard.sub(lambda _m, name=name: name, text)
         return text
 
+    def take(self, text: str) -> tuple[str, str]:
+        """The first known name in `text`, or "", and `text` without it."""
+        for name, heard, _ in self.known:
+            for rx in (re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE), heard):
+                if rx.search(text):
+                    return name, rx.sub(" ", text)
+        return "", text
+
     def page(self, text: str) -> str:
         """The page of the name that `text` is, or ""."""
         return next((page for name, _, page in self.known if page and name.lower() == text.lower()), "")
+
+    def videos_of(self, name: str = "") -> str:
+        """The channel whose list of videos can be read: the one called
+        `name`, or the user's only one; "" when there is none."""
+        page = self.page(name) if name else self.channel()
+        return page if _LISTED.match(page) else ""
 
     def channel(self) -> str:
         """The page of the user's one YouTube channel, or ""."""
@@ -96,21 +119,73 @@ class Names:
         return mine[0] if len(mine) == 1 else ""
 
 
-def plays(text: str) -> tuple[str, bool]:
-    """`text` without "and play a video" at its end, and whether it was there.
-    "Play a fish curry video" is a search for it first."""
-    m = _PLAY_WHAT.match(text)
-    if m:
-        return f"open YouTube and search for {m['what']}", True
+class Play(NamedTuple):
+    """A video to play."""
+
+    what: str  # its name as it was said; "" for any
+    channel: str = ""  # one of the user's names, when it was said
+    sure: bool = True  # False: maybe not a video ("play Fish Curry")
+
+
+def video(cmd: str, names: Names) -> Play | None:
+    """The video that `cmd` asks for: "play a fish curry video", "open My
+    Channel, play a video". None: no such request."""
+    text = _CHEYI.sub("", _POLITE.sub("", cmd.strip().strip(" .,!?"))).strip(" .,!?")
+    text = _NEAR.sub("play", text)
     m = _PLAY.search(text)
-    return (text[: m.start()], True) if m and m.start() else (text, False)
+    if not m:
+        return None
+    channel, text = names.take(text)
+    if channel:
+        text = _THAT_CHANNEL.sub(" ", text)
+    m = _PLAY.search(text)
+    before, after = text[: m.start()], text[m.end() :]
+    tube = bool(_TUBE.search(text))
+    before, after = (_BROWSER.sub(" ", _TUBE.sub(" ", x)) for x in (before, after))
+    searched = _SEARCH.search(before)
+    earlier = _trim(before, _EDGES)
+    if earlier and not searched or _MORE.search(earlier):
+        return None  # "open Spotify and play ..."
+    a_video = bool(_VIDEO.search(after))
+    what = _trim(after, _PLAY_EDGES)
+    if _NEWEST.fullmatch(what):
+        what = ""
+    if _NOT_A_NAME.search(what):
+        return None
+    what = " ".join(f"{earlier} {what}".split())
+    if not what and not (channel or a_video):
+        return None  # "play"
+    return Play(what, channel, bool(a_video or channel or tube or searched))
+
+
+def _trim(text: str, edges: re.Pattern) -> str:
+    text = text.strip(" .,!?")
+    while (cut := edges.sub("", text).strip(" .,!?")) != text:
+        text = cut
+    return " ".join(text.split())
+
+
+def on_youtube(cmd: str) -> bool:
+    return bool(_TUBE.search(cmd))
+
+
+def search(what: str) -> str:
+    """YouTube's results for `what`; its front page when that is too long to open."""
+    page = YOUTUBE + quote_plus(what)
+    return page if len(page) <= MAX_ADDRESS else "YouTube"
 
 
 def opens(cmd: str, names: Names) -> str | None:
     """The `open ...` that does `cmd`, or None: not one of these."""
     text = _POLITE.sub("", cmd.strip().strip(" .,!?"))
     if not _START.match(text):
-        return None
+        # Only a name, or "YouTube channel": there is nothing else to do with it.
+        text = _CHEYI.sub("", text)
+        name, rest = names.take(text)
+        if _trim(_TUBE.sub(" ", rest), _EDGES) or not (name or _TUBE.search(rest) and _CHANNEL.search(rest)):
+            return None
+        page = names.page(name) if name else names.channel()
+        return f"open {page}" if page else None
     go = _GO.match(text)
     if go:
         to = go[1].strip(" .,")

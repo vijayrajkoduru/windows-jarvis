@@ -6,7 +6,7 @@ graphics card) writes the Telugu; English words in it come out in Telugu
 letters ("బ్రౌజర్ ఓపెన్ చేయి"). It never makes up sentences on noise.
 
 `command` turns the everyday requests (open, close, left and right, screens,
-bigger, scroll, stop) into the English ones JARVIS does at once, without a
+bigger, scroll, stop, play a video) into the English ones JARVIS does at once, without a
 model. Any other Telugu request goes to the model as it was said: see `task`.
 """
 
@@ -79,7 +79,7 @@ _NAME = re.compile(
     r"^(?:(?:హే|హేయ్|హాయ్|హలో|ఓకే|ఓ)\s+)?(?:జా?|చా|గా)ర్(?:[వమనబ][ిీ](?:స్|సు|జ్|ష్)|(?:[వమనబ][ిీ]?(?:స్|స)?|స్)(?=\s|$))\s*"
 )
 # What is left of the name when its start was not heard.
-_PIECE = re.compile(r"^(?:[జచసగ][^\s]{0,3}స్|జా?వ[ిీ]|స్|మ్)\s+")
+_PIECE = re.compile(r"^(?:[జచసగ][^\s]{0,3}స్|జా?వ[ిీ]|విస్|వి(?!\s+ఎస్)|స్|మ్)\s+")
 
 
 def after_name(text: str) -> str | None:
@@ -226,46 +226,57 @@ _EDGES = re.compile(r"^(?:ఆ|ఈ|నా|ఒకసారి|కొంచెం|�
 
 _TUBE = re.compile(r"యూ?ట్యూ?బ్(?:లో|లోకి|ని|కి)?")
 _CHANNEL = re.compile(r"[ఛచ]ా?న[ెే]?ల్(?:లో|లోకి|ని|ను|కి)?")
-_DOES = re.compile(rf"{_OPENED}(?:{_DO})?|చూపించు|చూపు|వెళ్ళు|వెళ్లు|పెట్టు")
+_DOES = re.compile(rf"(?:{_OPENED}|పెన్)(?:{_DO})?|చూపించు|చూపు|వెళ్ళు|వెళ్లు|పెట్టు")
 _BETWEEN = re.compile(
-    rf"{_DO}|చ[ేె]సి|దాంట్లో|దానిలో|దాన్లో|అందులో|అక్కడ|లో(?:కి)?|ని|ను|కి|ఒక|ఒకసారి|వెళ్ళి|వెళ్లి|మరియు|తర్వాత|ఇప్పుడు|నా|మన|మా|బ్రౌజర్\S{{0,2}}"
+    rf"{_DO}|చ[ేె]సి|చ[ేె]యం|చ[ేె]డి|ఉన్న|దాంట్లో|దానిలో|దాన్లో|అందులో|అక్కడ|లో(?:కి)?|నుంచి|నుండి|ని|ను|కి|ఒక|ఏదైనా|ఏదో|ఒకసారి|వెళ్ళి|వెళ్లి"
+    r"|మరియు|అండ్|తర్వాత|ఇప్పుడు|నా|మన|మా|ప్లీజ్|బ్రౌజర్\S{0,2}"
 )
-_OURS = re.compile(r"(?:^|\s)(?:ఈ|ఆ|నా|మన|మా|నెక్స్ట్|ఫస్ట్|మొదటి|తర్వాతి|రెండో)\s")
-_PLAY = re.compile(rf"\s*(?:(?:లో|నుంచి|నుండి)\s+)?(?:(?:ఒక|ఏదైనా|ఏదో)\s+)?వీడియో(?:ని|ను|స్)?\s*ప్లే(?:{_DO})?{_END}")
+# ప్లే, also heard as ప్రేన్.
+_PLAY = re.compile(rf"ప్[లర][ేె](?:న్|ని|యి|య్)?(?:{_DO})?")
+_VIDEO = re.compile(r"వ[ిీ]డియ[ోొ](?:ని|ను|స్|లు|లో)?")
+# The one on the page in front, or no video's name, or another thing to do: for the model.
+_NOT_A_VIDEO = re.compile(
+    r"(?:^|\s)(?:(?:ఈ|ఆ|ఇది|అది|నెక్స్ట్|ఫస్ట్|మొదటి|తర్వాతి|రెండో)(?=\s|$)"
+    r"|సెర్చ్|వెతు|వెదు|వెతి|క్లిక్|నొక్క|టైప్|రాయ|రాసి|పంప|క్లోజ్|మూస|మూయ|ఆపు|సబ్స్క్ర|కామెంట్|డౌన్లోడ్|చెప్ప|ట్యాబ్|విండో)"
+)
 
 
 def _page(text: str, names) -> str | None:
-    """YouTube, the user's channel or one of their names to open, however many
-    steps it was said in ("open YouTube, in it open Anna Bakes, play a video")."""
-    play = _PLAY.search(text)
-    words = (text[: play.start()] if play else text).split()
-    tube = channel = does = False
-    what = []
-    for word in words:
+    """YouTube, the user's channel or one of their names to open, or a video
+    to play, however many steps it was said in ("open YouTube, in it open Anna
+    Bakes, play the tomato rasam video")."""
+    if _NOT_A_VIDEO.search(text):
+        return None
+    name, text = names.take(text) if names is not None else ("", text)
+    tube = channel = does = play = video = open_video = False
+    what, last = [], ""
+    for word in text.split():
         if _TUBE.fullmatch(word):
             tube = True
         elif _CHANNEL.fullmatch(word):
             channel = True
         elif _DOES.fullmatch(word):
             does = True
+            open_video = open_video or bool(_VIDEO.fullmatch(last))
+        elif _PLAY.fullmatch(word):
+            play = True
+        elif _VIDEO.fullmatch(word):
+            video = True
         elif not _BETWEEN.fullmatch(word):
             what.append(word)
-    if not (does or play):
+        last = word
+    if play and (what or name or tube or video) or does and what and (name or open_video):
+        if not (name or video or tube or len(what) > 1):
+            return None  # "play the song": not a video's name
+        the = f"the {' '.join(what)}" if what else "a"
+        return f"play {the} video" + (f" from {name}" if name else "")
+    if what or not does:
         return None
-    if what:
-        name = names.right(" ".join(what)) if names is not None else ""
-        if names is not None and name in [known for known, *_ in names.known]:
-            page = f"open {name}" if names.page(name) else f"open YouTube and search for {name}"
-        elif play and not does and not _OURS.search(text):
-            # "చేపల పులుసు వీడియో ప్లే చేయి": YouTube finds it as it was said.
-            page = f"open YouTube and search for {' '.join(what)}"
-        else:
-            return None
-    elif tube:
-        page = "open YouTube channel" if channel else "open YouTube"
-    else:
-        return None
-    return f"{page} and play a video" if play else page
+    if name:
+        return f"open {name}" if names.page(name) else f"open YouTube and search for {name}"
+    if tube:
+        return "open YouTube channel" if channel else "open YouTube"
+    return None
 
 
 def _what(text: str) -> str | None:
@@ -322,7 +333,7 @@ def command(text: str, names=None) -> str | None:
 
 
 # Telugu puts the verb last: a request that ends in one of these goes on.
-_GOES_ON = re.compile(r"(?:^|\s)(?:చ[ేె]సి|తెరిచి|పెట్టి|వెళ్ళి|వెళ్లి|అని|మరియు|తర్వాత|ఓపెన్\s*చ[ేె]సి|లో)$")
+_GOES_ON = re.compile(r"(?:^|\s)(?:చ[ేె]సి|తెరిచి|పెట్టి|వెళ్ళి|వెళ్లి|అని|మరియు|తర్వాత|ఓపెన్\s*చ[ేె]సి|లో|లో\s*ఉన్న)$")
 
 
 def goes_on(text: str) -> bool:

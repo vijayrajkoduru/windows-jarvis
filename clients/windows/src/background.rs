@@ -92,13 +92,8 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
             }
             PlannedEvent::Scroll { dx, dy } => {
                 let (x, y) = at.ok_or("bad_command: no point for the scroll")?;
-                // Same signs as drive mode's SendInput records (keys::records).
-                for (msg, lines) in [(WM_MOUSEWHEEL, *dy), (WM_MOUSEHWHEEL, -*dx)] {
-                    if lines == 0 {
-                        continue;
-                    }
-                    let delta = lines * keys::WHEEL_DELTA;
-                    let delta = i16::try_from(delta).map_err(|_| "scroll distance exceeds the Windows wheel range")?;
+                for (horizontal, delta) in keys::wheel(*dx, *dy)? {
+                    let msg = if horizontal { WM_MOUSEHWHEEL } else { WM_MOUSEWHEEL };
                     out.push(Msg::Wheel { msg, x, y, delta });
                 }
             }
@@ -230,7 +225,7 @@ mod tests {
     fn wheel_deltas_match_drive_mode() {
         let ev = [
             PlannedEvent::MouseMove { x: 1.0, y: 2.0 },
-            PlannedEvent::Scroll { dx: 1, dy: -2 },
+            PlannedEvent::Scroll { dx: -120, dy: 240 },
         ];
         assert_eq!(
             messages(&ev).unwrap(),

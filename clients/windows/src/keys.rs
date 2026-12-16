@@ -25,7 +25,20 @@ pub const MOUSEEVENTF_WHEEL: u32 = 0x0800;
 pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
-pub const WHEEL_DELTA: i64 = 120;
+
+/// The wheel turns for `scroll X Y DX DY`, as (horizontal, delta). DX and DY
+/// are pixels, down and right positive. One notch of a wheel is a delta of 120
+/// and moves three lines, about 120 pixels, so they are the same number; a
+/// positive delta turns the wheel up or right. Checked: a distance that is no
+/// 16-bit count is refused, never cut.
+pub fn wheel(dx: i64, dy: i64) -> Result<Vec<(bool, i16)>, String> {
+    let delta = |px: Option<i64>| {
+        px.and_then(|px| i16::try_from(px).ok())
+            .ok_or("scroll distance exceeds the Windows wheel range")
+    };
+    let turns = [(false, delta(dy.checked_neg())?), (true, delta(Some(dx))?)];
+    Ok(turns.into_iter().filter(|(_, delta)| *delta != 0).collect())
+}
 
 /// Left and right Shift, Ctrl, Alt and Windows keys: input must not start
 /// while the user holds one, or plain input would become a different
@@ -549,24 +562,17 @@ pub fn records_with(
                 flags: buttons(*button).1,
             }),
             PlannedEvent::Scroll { dx, dy } => {
-                // Positive wheel deltas scroll up or right; the value is a signed 16-bit count.
-                // Checked: a huge or i64::MIN distance must be refused, not overflow.
-                let reach = dx
-                    .checked_abs()
-                    .zip(dy.checked_abs())
-                    .and_then(|(a, b)| a.max(b).checked_mul(WHEEL_DELTA));
-                if !matches!(reach, Some(r) if r <= 32767) {
-                    return Err("scroll distance exceeds the Windows wheel range".into());
-                }
-                for (flags, lines) in [(MOUSEEVENTF_WHEEL, *dy), (MOUSEEVENTF_HWHEEL, -*dx)] {
-                    if lines != 0 {
-                        out.push(Record::Mouse {
-                            dx: 0,
-                            dy: 0,
-                            data: (lines * WHEEL_DELTA) as i32,
-                            flags,
-                        });
-                    }
+                for (horizontal, data) in wheel(*dx, *dy)? {
+                    out.push(Record::Mouse {
+                        dx: 0,
+                        dy: 0,
+                        data: data as i32,
+                        flags: if horizontal {
+                            MOUSEEVENTF_HWHEEL
+                        } else {
+                            MOUSEEVENTF_WHEEL
+                        },
+                    });
                 }
             }
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
@@ -678,25 +684,26 @@ mod tests {
         );
         let r = records(&ev(PlannedEvent::Unicode { text: "é😀".into() }), screen).unwrap();
         assert_eq!(r.len(), 6, "one BMP unit plus a surrogate pair, down and up each");
-        let r = records(&ev(PlannedEvent::Scroll { dx: 1, dy: -2 }), screen).unwrap();
+        // "scroll X Y 120 360": right by one notch and down by three.
+        let r = records(&ev(PlannedEvent::Scroll { dx: 120, dy: 360 }), screen).unwrap();
         assert_eq!(
             r,
             vec![
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -240,
+                    data: -360,
                     flags: MOUSEEVENTF_WHEEL
                 },
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -120,
+                    data: 120,
                     flags: MOUSEEVENTF_HWHEEL
                 },
             ]
         );
-        assert!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 300 }), screen).is_err());
+        assert!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 32769 }), screen).is_err());
         for (dx, dy) in [(i64::MAX, 0), (0, i64::MIN), (i64::MIN, i64::MIN), (i64::MAX / 100, 1)] {
             assert!(
                 records(&ev(PlannedEvent::Scroll { dx, dy }), screen).is_err(),
@@ -704,7 +711,7 @@ mod tests {
             );
         }
         assert_eq!(
-            records(&ev(PlannedEvent::Scroll { dx: 0, dy: 273 }), screen)
+            records(&ev(PlannedEvent::Scroll { dx: 0, dy: -360 }), screen)
                 .unwrap()
                 .len(),
             1

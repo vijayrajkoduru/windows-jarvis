@@ -146,7 +146,12 @@ in the menu bar. It has no console window.
   "search for X on Google" and "go to YouTube" open by their address
   (`jarvis/jarvis_links.py`), "in screen 1" or "on the second screen" after it
   puts the window there, and `%LOCALAPPDATA%\JARVIS\names.json` holds names of
-  your own as the recogniser writes them. A new task takes the place of one
+  your own as the recogniser writes them, with the page or app each one opens.
+  "play the fish curry video", "open My Channel and play a video" open the
+  video itself (`jarvis/jarvis_videos.py`): its name goes to YouTube's search or
+  the channel's page, and the title is matched by its sounds, in Telugu or
+  English letters. Only when it is not found does the model look for it on the
+  page. A new task takes the place of one
   that still runs.
 - **Telugu.** Whisper's English model hears the name; a second recogniser
   (`jarvis/jarvis_telugu.py`: a NeMo conformer, `model.int8.onnx`, in the

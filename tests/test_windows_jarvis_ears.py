@@ -431,14 +431,15 @@ def test_what_is_opened_goes_to_the_screen_it_is_asked_for(monkeypatch, names):
     assert moved[-1] == ("File Explorer", "second")
 
 
+ANNA = "https://www.youtube.com/@anna"
+
+
 @pytest.fixture
 def channel(tmp_path, monkeypatch):
     """One known name, which is a YouTube channel."""
     file = tmp_path / "channel.json"
     heard = "\\bann?a\\s+kitchen\\b|\u0c05\u0c28\u0c4d\u0c28 \u0c15\u0c3f\u0c1a[^ ]*"
-    file.write_text(
-        ears.json.dumps({"Anna Kitchen": {"heard": heard, "open": f"{TUBE}Anna+Kitchen"}}), encoding="utf-8"
-    )
+    file.write_text(ears.json.dumps({"Anna Kitchen": {"heard": heard, "open": ANNA}}), encoding="utf-8")
     monkeypatch.setattr(ears, "NAMES_FILE", file)
     return ears.jarvis_links.Names(file)
 
@@ -492,8 +493,13 @@ def test_left_and_right_screens_are_where_they_stand(place, count, goes_to):
 @pytest.mark.parametrize(
     "said, done",
     [
-        ("open YouTube channel", f"open {TUBE}Anna+Kitchen"),
-        ("open my channel", f"open {TUBE}Anna+Kitchen"),
+        ("open YouTube channel", f"open {ANNA}"),
+        ("open my channel", f"open {ANNA}"),
+        ("YouTube channel", f"open {ANNA}"),
+        ("Anna Kitchen, YouTube channel", f"open {ANNA}"),
+        ("YouTube channel, Anna Kitchen", f"open {ANNA}"),
+        ("Anna Kitchen is nice", None),
+        ("YouTube is slow", None),
         ("open YouTube", "open YouTube"),
         ("open YouTube channel tomato curry", f"open {TUBE}tomato+curry"),
     ],
@@ -505,31 +511,133 @@ def test_the_users_own_channel(channel, said, done):
 @pytest.mark.parametrize(
     "said, done",
     [
-        ("play a fish curry video", ("open YouTube and search for fish curry", True)),
-        ("play tomato curry videos on YouTube", ("open YouTube and search for tomato curry", True)),
-        ("open YouTube and play a video", ("open YouTube", True)),
-        ("play the next video", ("play the next video", False)),
-        ("play this video", ("play this video", False)),
-        ("play a video", ("play a video", False)),
+        ("play a fish curry video", ("fish curry", "", True)),
+        ("play tomato curry videos on YouTube", ("tomato curry", "", True)),
+        ("play the tomato rasam video from Anna Kitchen", ("tomato rasam", "Anna Kitchen", True)),
+        ("open YouTube, go to Anna Kitchen, play a video", ("", "Anna Kitchen", True)),
+        ("open YouTube channel, Anna Kitchen, play a video. Ciao, bye", ("", "Anna Kitchen", True)),
+        ("play the latest video in Anna Kitchen", ("", "Anna Kitchen", True)),
+        ("open a tab and go to Anna Kitchen channel and play any video from that channel", ("", "Anna Kitchen", True)),
+        ("open YouTube and search for cats and play a video", ("cats", "", True)),
+        ("open YouTube and play a video", ("", "", True)),
+        ("play a video", ("", "", True)),
+        ("play Tomato Rasam", ("Tomato Rasam", "", False)),
+        ("play the next video", None),
+        ("play this video", None),
+        ("play", None),
+        ("play some music", None),
+        ("play of the browser history", None),
+        ("open Spotify and play some jazz", None),
+        ("open YouTube", None),
     ],
 )
-def test_what_to_play_is_searched_for_first(said, done):
-    assert ears.jarvis_links.plays(said) == done
+def test_the_video_that_was_asked_for(channel, said, done):
+    assert ears.jarvis_links.video(said, channel) == done
 
 
 def test_without_a_channel_of_their_own_it_is_youtube(names):
     assert ears.jarvis_links.opens("open YouTube channel", names) == "open YouTube"
 
 
-def test_a_page_opens_once_and_then_a_video_plays(monkeypatch, channel):
+Video = ears.jarvis_videos.Video
+MINE = [
+    Video("rasam000001", "టమాటా రసం | Tomato Rasam in Telugu | Anna Kitchen"),
+    Video("fish0000001", "నెల్లూరు చేపల పులుసు | Nellore Chepala Pulusu | Hot Rice"),
+    Video("mutton00001", "మటన్ కర్రీ | Pressure Cooker Mutton Curry | Anna Kitchen"),
+]
+OTHERS = [Video("other000001", "Fish curry the easy way", "Someone"), Video("egg00000001", "Egg fry", "Anna Kitchen")]
+
+
+def play(monkeypatch, *said, mine=MINE, found=OTHERS, **kw):
+    """What the app is asked to do for each thing `said`, with these videos on YouTube."""
+    asked = []
+
+    def fetch(address):
+        asked.append(address)
+        return mine if address == f"{ANNA}/videos" else found
+
+    monkeypatch.setattr(ears.jarvis_videos.Finder.__init__, "__defaults__", (fetch,))
+    _, sent, seen = hear(monkeypatch, *said, reply={"value": {"task_id": 1, "state": "done"}}, **kw)
+    return [text for op, text in sent if op == "run_task"], seen, asked
+
+
+WATCH = "open https://www.youtube.com/watch?v="
+
+
+@pytest.mark.parametrize(
+    "said, opened",
+    [
+        ("Jarvis, open Anna Kitchen, play the mutton curry video", "mutton00001"),
+        ("Jarvis, play the Chappal Pustan video in Anna Kitchen", "fish0000001"),
+        ("Jarvis, play Nalur Chappal Pustan", "fish0000001"),  # the user's own, so it must be meant
+        ("Jarvis, play the egg fry video from Anna Kitchen", "egg00000001"),  # older than the list: searched
+        ("Jarvis, open YouTube, go to Anna Kitchen, play a video", "rasam000001"),  # the newest
+        ("Jarvis, play a fish curry video", "other000001"),
+        ("Jarvis, play the fish curry video in Anna Kitchen", "fish0000001"),
+        ("Jarvis, play Anna Kitchen Chapel producer video", "fish0000001"),
+        ("Jarvis, open YouTube and go to Anna Kitchen, near video", "rasam000001"),
+    ],
+)
+def test_the_video_itself_is_opened(monkeypatch, channel, said, opened):
+    assert play(monkeypatch, said)[0] == [WATCH + opened]
+
+
+def test_a_video_is_asked_for_in_telugu(monkeypatch, channel):
+    said = "జార్విస్ అన్న కిచెన్ ఛానల్ ఓపెన్ చేసి నెల్లూరు చేపలకు పలిసు వీడియో ప్లే చేయ"
+    tasks, seen, _ = play(monkeypatch, "Jarvis, anna kitchen.", telugu=[said])
+    assert tasks == [WATCH + "fish0000001"]
+    assert ("sent", "Playing: నెల్లూరు చేపల పులుసు") in seen
+
+
+def test_after_the_channel_is_opened_a_video_is_one_of_its(monkeypatch, channel):
+    tasks, _, asked = play(monkeypatch, "Jarvis, open my channel", "Jarvis, play a video", "Jarvis, play a video")
+    assert tasks == [f"open {ANNA}", WATCH + "rasam000001", WATCH + "fish0000001"], "another one each time"
+    assert asked == [f"{ANNA}/videos"], "the list is kept"
+    assert play(monkeypatch, "Jarvis, play a video")[0] == ["play a video"], "no channel: the page in front"
+
+
+def test_a_video_that_is_not_found_is_left_to_the_model(monkeypatch, channel):
+    tasks, *_ = play(monkeypatch, "Jarvis, play the prawn biryani video from Anna Kitchen", found=OTHERS[:1])
+    assert tasks[0] == f"open {ANNA}/videos" and 'about "prawn biryani"' in tasks[1], "never another channel's video"
+    assert play(monkeypatch, "Jarvis, play Chess")[0] == ["play Chess"], "maybe not a video"
+    tasks, *_ = play(monkeypatch, "Jarvis, play a fish curry video", mine=[], found=[])
+    assert tasks[0] == f"open {TUBE}fish+curry" and "click one video" in tasks[1]
+
+
+def test_a_video_goes_to_the_screen_it_is_asked_for(monkeypatch, channel):
     moved = []
     monkeypatch.setattr(ears.Jarvis, "to_screen", lambda self, cmd, screen, go_on: moved.append(screen))
-    done = {"value": {"task_id": 1, "state": "done"}}
-    _, sent, _ = hear(monkeypatch, "Jarvis, open YouTube, go to Anna Kitchen, play a video in screen 1", reply=done)
-    tasks = [text for op, text in sent if op == "run_task"]
-    assert tasks == [f"open {TUBE}Anna+Kitchen", ears.PLAY] and moved == ["first"]
-    _, sent, _ = hear(monkeypatch, "Jarvis, play a video", reply=done)
-    assert [text for op, text in sent if op == "run_task"] == ["play a video"], "nothing to open: the model"
+    assert play(monkeypatch, "Jarvis, play a fish curry video in screen 1")[0] == [WATCH + "other000001"]
+    assert moved == ["first"]
+
+
+def test_youtube_that_cannot_be_read_is_no_error(monkeypatch, channel):
+    def down(address):
+        raise OSError
+
+    assert ears.jarvis_videos.Finder(down).find("fish curry", ANNA) is None
+
+
+@pytest.mark.parametrize("said", ["fish curry", "tomato curry", "chicken biryani", "మటన్ బిర్యానీ", "news", "music", "పాట"])
+def test_a_video_that_only_sounds_a_little_alike_is_not_played(said):
+    assert max(ears.jarvis_videos.alike(said, v.title) for v in MINE) < ears.jarvis_videos.SAME
+
+
+def test_the_videos_of_a_youtube_page():
+    data = {
+        "a": [
+            {"adSlotRenderer": {"videoRenderer": {"videoId": "advert00001", "title": {"simpleText": "Buy"}}}},
+            {"videoRenderer": {"videoId": "first000001", "title": {"runs": [{"text": "One"}]}, "ownerText": {"runs": [{"text": "Anna"}]}}},
+            {"reelShelfRenderer": {"videoRenderer": {"videoId": "short000001", "title": {"simpleText": "Short"}}}},
+            {"lockupViewModel": {"contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "contentId": "second00001",
+                                 "metadata": {"lockupMetadataViewModel": {"title": {"content": "Two | Anna"}}}}},
+            {"videoRenderer": {"videoId": "x&calc", "title": {"simpleText": "Not an id"}}},
+        ]
+    }  # fmt: skip
+    page = f"<script>var ytInitialData = {ears.json.dumps(data)};</script>"
+    videos = ears.jarvis_videos.read(page)
+    assert videos == [Video("first000001", "One", "Anna"), Video("second00001", "Two | Anna", "")]
+    assert videos[1].name == "Two" and ears.jarvis_videos.read("<html>") == []
 
 
 @pytest.mark.parametrize(
@@ -539,20 +647,32 @@ def test_a_page_opens_once_and_then_a_video_plays(monkeypatch, channel):
         ("యూట్యూబ్ ఛానల్ లోపన్ చేయి", "open YouTube channel"),
         ("యూట్యూబ్ ఓపెన్ చేసి అన్న కిచెన్ ఓపెన్ చేయి", "open Anna Kitchen"),
         ("రైట్ సైడ్ స్క్రీన్లో యూట్యూబ్ ఛానల్ ఓపెన్ చేసి అన్న కిచెన్ ఓపెన్ చేయం", "open Anna Kitchen on the right screen"),
-        ("యూట్యూబ్ ఛానల్ ఓపెన్ చేసి అన్న కిచెన్ లో వీడియో ప్లే చేయ", "open Anna Kitchen and play a video"),
+        ("యూట్యూబ్ ఛానల్ ఓపెన్ చేసి అన్న కిచెన్ లో వీడియో ప్లే చేయ", "play a video from Anna Kitchen"),
         (
             "రైట్ సైడ్ స్క్రీన్లో యూట్యూబ్ ఓపెన్ చేసి దాంట్లో అన్న కిచెన్ ఛానల్ ఓపెన్ చేసి ఒక వీడియో ప్లే చేయ",
-            "open Anna Kitchen and play a video on the right screen",
+            "play a video from Anna Kitchen on the right screen",
         ),
         ("ఎడమ స్క్రీన్ లో యూట్యూబ్ ఓపెన్ చేయి", "open YouTube on the left screen"),
         ("బ్రౌజర్ ని కుడి స్క్రీన్ లో పెట్టు", "keep browser on the right screen"),
         ("బ్రౌజర్ ని కుడి వైపు పెట్టు", "keep browser on the right side"),
         ("యూట్యూబ్ ఓపెన్ చేసి", None),  # goes on
-        ("చేపలు పులుసు వీడియో ప్లే చేయం", "open YouTube and search for చేపలు పులుసు and play a video"),
-        ("యూట్యూబ్ లో టమాటా పప్పు వీడియో ప్లే చేయి", "open YouTube and search for టమాటా పప్పు and play a video"),
+        ("చేపలు పులుసు వీడియో ప్లే చేయం", "play the చేపలు పులుసు video"),
+        ("యూట్యూబ్ లో టమాటా పప్పు వీడియో ప్లే చేయి", "play the టమాటా పప్పు video"),
         ("బ్రౌజర్ ఓపెన్ చేసి యూట్యూబ్ ఛానల్", "open YouTube channel"),
         ("మొదటి వీడియో ప్లే చేయి", None),  # on the page in front: the model
-        ("వీడియో ప్లే చేయి", None),
+        ("ఈ వీడియో ప్లే చేయి", None),
+        ("పాట ప్లే చేయి", None),
+        ("వీడియో ఎడిటర్ ఓపెన్ చేయి", None),
+        ("వీడియో ప్లే చేయి", "play a video"),
+        ("యూట్యూబ్ ఛానల్ ఓపెన్ చేసి అన్న కిచెన్ ఛానల్లో చేపల పులుసు వీడియో ప్లే చేయ", "play the చేపల పులుసు video from Anna Kitchen"),
+        ("అన్న కిచెన్ ఛానల్ ఓపెన్ చేసి దాంట్లో చేపలు పస్తూ వీడియో ప్లే చేయ", "play the చేపలు పస్తూ video from Anna Kitchen"),
+        ("అన్న కిచెన్ ఛానల్లో చేపల పులుసు ఓపెన్ ప్లే చేయం", "play the చేపల పులుసు video from Anna Kitchen"),
+        ("అన్న కిచెన్లో నెల్లూరు చేపలు పులుసు ఓపెన్ చేయ", "play the నెల్లూరు చేపలు పులుసు video from Anna Kitchen"),
+        ("చేపల పులుసు వీడియో ప్రేన్ చేయం", "play the చేపల పులుసు video"),
+        ("అన్న కిచెన్ ఛానల్ పెన్ చే", "open Anna Kitchen"),
+        ("అన్న కిచెన్ లో ఉన్న", None),  # goes on
+        ("అన్న కిచెన్ లో ఉన్న చేపల్ పులుసు వీడియో ప్లే చేడి", "play the చేపల్ పులుసు video from Anna Kitchen"),
+        ("అన్న కిచెన్ వీడియో డౌన్లోడ్ చేసి ప్లే చేయి", None),
         ("మనకి రెండు స్క్రీన్లు ఉన్నాయి ఒకటి లెఫ్ట్ సైడ్ స్క్రీన్ ఒకటి రైట్ సైడ్ స్క్రీన్", None),
     ],
 )
@@ -562,6 +682,8 @@ def test_a_page_asked_for_in_telugu_in_many_steps(channel, said, done):
 
 def test_a_piece_of_the_name_is_not_part_of_the_command():
     assert ears.jarvis_telugu.without_name("జావి రైట్ సైడ్ స్క్రీన్లో") == "రైట్ సైడ్ స్క్రీన్లో"
+    assert ears.jarvis_telugu.without_name("వి పైకి స్క్రోల్ చేయ") == "పైకి స్క్రోల్ చేయ"
+    assert ears.jarvis_telugu.without_name("వి ఎస్ కోడ్ ఓపెన్ చేయి") == "వి ఎస్ కోడ్ ఓపెన్ చేయి"
 
 
 def test_the_sign_says_when_the_users_hands_stopped_a_task(monkeypatch):

@@ -15,9 +15,10 @@ Understanding, and what it understood. It never takes focus or clicks, is left
 out of screen captures, and hides while a full-screen app runs and there is
 nothing to say.
 
-Nothing leaves this PC: audio goes only to the loopback Whisper server, the
-task only to the loopback brain. The control token is read per request and
-never logged.
+What is said stays on this PC: audio goes only to the loopback Whisper server,
+the task only to the loopback brain. One exception: the name of a video to play
+goes to YouTube's search, as if typed there (jarvis_videos.py). The control
+token is read per request and never logged.
 
     pythonw jarvis_ears.py                 # listen (started at sign-in)
     python jarvis_ears.py --wav file.wav   # run a recording through it, send nothing
@@ -46,6 +47,7 @@ from pathlib import Path
 
 import jarvis_links
 import jarvis_telugu
+import jarvis_videos
 import jarvis_windows
 import numpy as np
 
@@ -101,11 +103,13 @@ COMPOSE = re.compile(
     r"|\b(?:and|then)\s+(?:then\s+)?(?:press|hit|save|click|close|send|open|search|go|delete|select|copy|make|print)\b",
     re.IGNORECASE,
 )
-# The page is open by then; the model only has to pick a video on it.
+# When the video was not found by its name: the page is open by then, and the
+# model only has to pick one on it.
 PLAY = (
-    "On the YouTube page in the browser window in front, click one video so that it plays: not an advertisement, "
-    "not a Short, not a channel. The page is open already: do not open any address."
+    "On the YouTube page in the browser window in front, click one video{about} so that it plays: not an "
+    "advertisement, not a Short, not a channel. The page is open already: do not open any address."
 )
+ON_CHANNEL_S = 600.0  # this long after the user's channel was opened, "play a video" is one of its videos
 # What Whisper writes for noise or silence; never a task.
 NOISE = re.compile(
     r"^\W*(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|\w|thank you\W*|thanks for watching\W*|you|bye\W*|okay\W*|)\W*$",
@@ -492,6 +496,8 @@ class Jarvis:
         self.begun = ""  # a task cut off in the middle, waiting for its end
         self.request = 0  # counts stops and tasks: a later one ends open_and_type
         self.names = jarvis_links.Names(NAMES_FILE)
+        self.videos = jarvis_videos.Finder()
+        self.channel_until = 0.0  # the user's channel was opened a short time ago
 
     def ask(self) -> None:
         """Wait for the task, or for the rest of it, and say so."""
@@ -622,12 +628,26 @@ class Jarvis:
             work.start()
             return what
         to_open, screen = jarvis_windows.on_screen(cmd) if kind == "task" else (cmd, "")
-        to_open, play = jarvis_links.plays(to_open) if kind == "task" else (to_open, False)
-        direct = jarvis_links.opens(to_open, self.names) if kind == "task" else None
-        if direct and (screen or play) or screen and not play and OPEN_ONE.match(to_open):
+        play = jarvis_links.video(to_open, self.names) if kind == "task" else None
+        near = time.monotonic() < self.channel_until
+        if play and (play.what or play.channel or near):
+            self.sign.show("thinking", "Looking for the video\u2026")
+            args = (play, near, screen, cmd, said, self.request)
+            threading.Thread(target=self.play_video, args=args, daemon=True).start()
+            return what
+        if play and jarvis_links.on_youtube(to_open):  # any video: the model picks one
             self.sign.show("sent", f"On it: {cmd}")
             beep("sent")
-            args = (direct or to_open, screen, cmd, self.request, play)
+            args = ("open YouTube", screen, cmd, self.request, PLAY.format(about=""))
+            threading.Thread(target=self.open_on_screen, args=args, daemon=True).start()
+            return what
+        direct = jarvis_links.opens(to_open, self.names) if kind == "task" else None
+        if direct and (page := self.names.videos_of()) and direct == f"open {page}":
+            self.channel_until = time.monotonic() + ON_CHANNEL_S
+        if screen and (direct or OPEN_ONE.match(to_open)):
+            self.sign.show("sent", f"On it: {cmd}")
+            beep("sent")
+            args = (direct or to_open, screen, cmd, self.request)
             threading.Thread(target=self.open_on_screen, args=args, daemon=True).start()
             return what
         self.ask_app(kind, direct or cmd, said)
@@ -695,9 +715,34 @@ class Jarvis:
             log.warning("could not finish: %s", type(exc).__name__)
             self.sign.show("error", "JARVIS could not finish that")
 
-    def open_on_screen(self, cmd: str, screen: str, said: str, request: int, play: bool = False) -> None:
+    def play_video(self, play, near: bool, screen: str, cmd: str, said: str, request: int) -> None:
+        """Open the video itself. When it is not found: the page it should be
+        on, where the model picks it."""
+        page = self.names.videos_of(play.channel)
+        found = self.videos.find(play.what, page, play.channel, near, play.sure)
+        if request != self.request:
+            return
+        if not found and not play.sure:
+            self.ask_app("task", cmd, said)  # "play the game": no video of the user's
+            return
+        shown = found.name if found else play.what or said
+        self.sign.show("sent", f"Playing: {shown}" if found else f"On it: {shown}")
+        beep("sent")
+        if found:
+            log.info("playing %s (%s)", found.name, found.address)
+            self.open_on_screen(f"open {found.address}", screen, shown, request)
+            return
+        log.info("no such video found: the model looks for it")
+        if play.channel and page:
+            to = f"{page.rstrip('/')}/videos"
+        else:
+            to = jarvis_links.search(f"{play.channel} {play.what}".strip())
+        about = f' about "{play.what}"' if play.what else ""
+        self.open_on_screen(f"open {to}", screen, shown, request, PLAY.format(about=about))
+
+    def open_on_screen(self, cmd: str, screen: str, said: str, request: int, then: str = "") -> None:
         """Open it, then put its window on that screen ("": leave it where it
-        is), then let the model play a video on the page."""
+        is), then give the model the task `then`."""
 
         def go_on() -> bool:
             return request == self.request
@@ -712,8 +757,8 @@ class Jarvis:
                 return
             if screen:
                 self.to_screen(cmd, screen, go_on)
-            if play and go_on():
-                self.ask_app("task", PLAY, said)
+            if then and go_on():
+                self.ask_app("task", then, said)
         except Exception as exc:
             log.warning("could not finish: %s", type(exc).__name__)
             self.sign.show("error", "JARVIS could not finish that")
