@@ -259,8 +259,11 @@ CONFIRM: list[Rule] = [
             _rx(r"\s>"),
         ),
     ),
-    Rule("saves a download to a file", _start("iwr|invoke-webrequest|irm|invoke-restmethod|wget|curl"),
-         all=(_rx(r"-outfile\b"),)),
+    Rule(
+        "saves a download to a file",
+        _start("iwr|invoke-webrequest|irm|invoke-restmethod|wget|curl"),
+        all=(_rx(r"-outfile\b"),),
+    ),
     Rule("saves a download to a file", _rx(r"\(new-object\s+(?:system\.)?net\.webclient\)\.downloadfile\b")),
     Rule(
         "sends files",

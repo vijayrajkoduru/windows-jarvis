@@ -28,9 +28,7 @@ CREATE = {"mode": "dry-run", "modes": ["dry-run"]}
 async def _session(hub: Hub, *, nonce: str | None, proof=None, use_challenge=True, key=KEY):
     """Open a session; return (handshake headers, outcome) where outcome is
     "open" if the brain kept the session or the close reason."""
-    async with listen(
-        hub.websocket, "127.0.0.1", 0, origins=[None], process_response=hub.process_response
-    ) as server:
+    async with listen(hub.websocket, "127.0.0.1", 0, origins=[None], process_response=hub.process_response) as server:
         port = server.sockets[0].getsockname()[1]
         headers = {auth.NONCE_HEADER: nonce} if nonce else {}
         async with connect(f"ws://127.0.0.1:{port}/v1/session", additional_headers=headers, proxy=None) as ws:
