@@ -9,10 +9,11 @@ op run_task). "Jarvis" alone waits a few seconds for the task; "Jarvis, stop"
 stops the running task. Everything else is dropped at once: it is never
 stored, logged or sent anywhere.
 
-A small sign above the clock shows that it listens: bars that move with the
-microphone, then Listening, Understanding, and what it understood. It never
-takes focus or clicks, is left out of screen captures, and hides while a
-full-screen app runs and there is nothing to say.
+A small sign at the top middle of the screen, under a laptop's camera, shows
+that it listens: bars that move with the microphone, then Listening,
+Understanding, and what it understood. It never takes focus or clicks, is left
+out of screen captures, and hides while a full-screen app runs and there is
+nothing to say.
 
 Nothing leaves this PC: audio goes only to the loopback Whisper server, the
 task only to the loopback brain. The control token is read per request and
@@ -183,7 +184,7 @@ def beep(kind: str) -> None:
 
 
 class Sign:
-    """The sign above the clock. `show` and `level` may be used from any
+    """The sign at the top middle of the screen. `show` and `level` may be used from any
     thread; `run` draws, on the main thread, until `close`."""
 
     # state: (text color, bar color, seconds it stays; None: until the next)
@@ -313,8 +314,7 @@ class Sign:
 
             area = wintypes.RECT()
             ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)  # SPI_GETWORKAREA
-            gap = round(12 * s)
-            self.root.geometry(f"{w}x{h}+{area.right - w - gap}+{area.bottom - h - gap}")
+            self.root.geometry(f"{w}x{h}+{(area.left + area.right - w) // 2}+{area.top + round(6 * s)}")
         c.delete("all")
         for i, b in enumerate(self.bars):
             x = round((16 + i * 5) * s)
