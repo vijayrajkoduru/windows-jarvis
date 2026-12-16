@@ -116,7 +116,7 @@ impl OverlayWindow {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(ex.0),
                 CLASS,
-                w!("Freefall"),
+                w!("JARVIS"),
                 WS_POPUP,
                 0,
                 0,

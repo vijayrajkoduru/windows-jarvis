@@ -121,8 +121,8 @@ pub fn parse_check(stdout: &str) -> Check {
             }
         }
         Some("up_to_date") => Check::UpToDate(match text(&m, "current") {
-            Some(v) => format!("Freefall is up to date ({v})."),
-            None => "Freefall is up to date.".into(),
+            Some(v) => format!("JARVIS is up to date ({v})."),
+            None => "JARVIS is up to date.".into(),
         }),
         _ => Check::Unavailable {
             message: text(&m, "error")
@@ -238,7 +238,7 @@ mod tests {
         );
         assert_eq!(
             parse_check(r#"{"status": "up_to_date", "current": "0.2.0", "message": "Freefall is up to date."}"#),
-            Check::UpToDate("Freefall is up to date (0.2.0).".into())
+            Check::UpToDate("JARVIS is up to date (0.2.0).".into())
         );
         let no_key = r#"{"status": "no_key", "message": "This build has no update key.", "releases_url": "https://github.com/walidboulanouar/freefall/releases"}"#;
         assert_eq!(

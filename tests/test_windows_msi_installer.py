@@ -36,8 +36,26 @@ def test_the_package_keeps_its_identity():
     pkg = wxs().find(f"{W}Package")
     # The same upgrade code, so a new MSI upgrades the v0.2.0 one in place.
     assert pkg.get("UpgradeCode") == "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
-    assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Freefall"
-    assert pkg.find(f"{W}MajorUpgrade") is not None
+    assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "JARVIS"
+    # A rebuild of the same version replaces the installed one.
+    assert pkg.find(f"{W}MajorUpgrade").get("AllowSameVersionUpgrades") == "yes"
+    # Inside, Freefall's names stay: the folder (the sign-in entry points there).
+    (folder,) = [d for d in pkg.iter(f"{W}Directory") if d.get("Id") == "INSTALLFOLDER"]
+    assert folder.get("Name") == "Freefall"
+
+
+def test_the_package_has_the_jarvis_icon():
+    pkg = wxs().find(f"{W}Package")
+    (icon,) = pkg.findall(f"{W}Icon")
+    assert icon.get("Id") == "JarvisIcon.ico" and icon.get("SourceFile") == "$(var.Icon)"
+    props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
+    assert props["ARPPRODUCTICON"] == "JarvisIcon.ico"
+    build = (PKG / "build-msi.ps1").read_text(encoding="utf-8")
+    assert '$Icon = Join-Path $Root "clients\\windows\\assets\\jarvis.ico"' in build and '-d "Icon=$Icon"' in build
+    ico = (ROOT / "clients/windows/assets/jarvis.ico").read_bytes()
+    assert ico[:4] == b"\x00\x00\x01\x00", "an .ico file"
+    sizes = {ico[6 + 16 * n] or 256 for n in range(int.from_bytes(ico[4:6], "little"))}
+    assert {16, 24, 32, 48, 256} <= sizes
 
 
 def test_the_start_menu_entry_starts_the_tray_app():
@@ -46,7 +64,8 @@ def test_the_start_menu_entry_starts_the_tray_app():
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]bin\\freefall-app.exe"
+    assert link.get("Name") == "JARVIS" and link.get("Target") == "[INSTALLFOLDER]bin\\freefall-app.exe"
+    assert link.get("Icon") == "JarvisIcon.ico"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
@@ -70,7 +89,7 @@ def test_the_last_page_offers_to_start_freefall_as_the_user():
     pkg = wxs().find(f"{W}Package")
     props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
     assert props["WIXUI_EXITDIALOGOPTIONALCHECKBOX"] == "1", "ticked"
-    assert props["WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT"] == "Start Freefall now"
+    assert props["WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT"] == "Start JARVIS now"
     (target,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixShellExecTarget"]
     assert target.get("Value") == "[INSTALLFOLDER]bin\\freefall-app.exe" and target.get("Sequence") == "ui"
     (start,) = [a for a in pkg.findall(f"{W}CustomAction") if a.get("Id") == "StartFreefall"]
@@ -174,6 +193,7 @@ def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
     assert ours["Property"] == {
+        "ARPPRODUCTICON",
         "ARPURLINFOABOUT",
         "ARPHELPLINK",
         "WIXUI_EXITDIALOGOPTIONALCHECKBOX",
@@ -229,15 +249,15 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         job = re.search(r"(?ms)^  msi:\n(.*?)(?=^  [\w-]+:\n|\Z)", text).group(1)
         assert job.index("build-msi.ps1") < job.index("check-msi.ps1"), name
     for needle in (
-        'DisplayName -ceq "Freefall"',
-        "Start Menu\\Programs\\Freefall.lnk",
+        'DisplayName -ceq "JARVIS"',
+        "Start Menu\\Programs\\JARVIS.lnk",
         'Join-Path $InstallDir "freefall.cmd"',
         'Join-Path $InstallDir "bin\\freefall-app.exe"',
         "the sign-in entry is still there after uninstall",
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",
-        "still lists Freefall after uninstall",
+        "still lists JARVIS after uninstall",
         "is still there after uninstall",
         "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
     ):

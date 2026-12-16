@@ -95,7 +95,7 @@ impl Tray {
             hwnd,
             icons,
             look: Look::Offline,
-            tip: "Freefall".into(),
+            tip: "JARVIS".into(),
         };
         t.add();
         Ok(t)

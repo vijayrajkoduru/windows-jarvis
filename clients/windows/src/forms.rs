@@ -209,11 +209,11 @@ pub fn confirm_seconds(brain: f64, setting: u32) -> u32 {
     (brain.ceil().max(1.0) as u32).min(setting).max(1)
 }
 
-/// "Freefall asks first": a risky step waits for Allow. "Don't allow" is
+/// "JARVIS asks first": a risky step waits for Allow. "Don't allow" is
 /// the default button (Enter), and no answer in time is no.
 pub fn confirm_form(summary: &str, seconds: u32) -> Form {
-    let mut form = Form::new("Freefall asks first")
-        .text(&format!("Freefall wants to: {}", summary.trim()))
+    let mut form = Form::new("JARVIS asks first")
+        .text(&format!("JARVIS wants to: {}", summary.trim()))
         .text("Allow only if this is what you asked for.")
         .status(CONFIRM_STATUS, "")
         .button(DENY, "Don't allow")
@@ -389,7 +389,7 @@ mod tests {
     use super::*;
 
     fn form() -> Form {
-        Form::new("Set up Freefall")
+        Form::new("Set up JARVIS")
             .text("Hold Ctrl+Space and say what to do.")
             .choice(10, "Model provider", &["OpenAI", "Anthropic"], 1)
             .input(11, "API key", "", true)
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(f.default, DENY, "Enter is Don't allow");
         assert!(f.topmost);
         assert_eq!(f.countdown, Some(5));
-        assert!(matches!(&f.fields[0], Field::Text(t) if t == "Freefall wants to: press Return (send)"));
+        assert!(matches!(&f.fields[0], Field::Text(t) if t == "JARVIS wants to: press Return (send)"));
         assert_eq!(confirm_form("x", 0).countdown, Some(1));
     }
 
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(t[4] as usize, controls.len());
         assert_eq!(t[8] as i16, height);
         // Title, then the font.
-        let title: Vec<u16> = "Set up Freefall".encode_utf16().collect();
+        let title: Vec<u16> = "Set up JARVIS".encode_utf16().collect();
         assert_eq!(&t[11..11 + title.len()], &title[..]);
         assert_eq!(t[11 + title.len()], 0);
         assert_eq!(t[12 + title.len()], 9);

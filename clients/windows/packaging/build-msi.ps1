@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the client and the bundled brain.
+  Build the JARVIS MSI (this fork of Freefall) for Windows x64: the client
+  and the bundled brain.
 
 .DESCRIPTION
   1. cargo build --locked --release of freefall-windows: the tray app
@@ -17,7 +18,7 @@
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
   4. WiX Toolset 5 and its UI and Util extensions (pinned) build
-     out\Freefall-<version>-x64.msi.
+     out\JARVIS-<version>-x64.msi, with the icon assets\jarvis.ico.
 
   It builds a file. It does not sign, upload or publish anything. It prints
   the shipped executables, DLLs and .pyd files that are not signed (the
@@ -62,6 +63,8 @@ try {
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
+# The Start menu and Apps and features icon, also inside both programs.
+$Icon = Join-Path $Root "clients\windows\assets\jarvis.ico"
 foreach ($Exe in @("freefall-windows.exe", "freefall-app.exe")) {
   Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\$Exe") -Destination (Join-Path $Stage "bin")
 }
@@ -311,9 +314,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
 $Wix = Join-Path $Tools "wix.exe"
-$Msi = Join-Path $Out "Freefall-$Version-x64.msi"
+$Msi = Join-Path $Out "JARVIS-$Version-x64.msi"
 # The UI extension (license, progress and last pages) and the Util extension
-# (WixShellExec: "Start Freefall now" on the last page), pinned to the WiX
+# (WixShellExec: "Start JARVIS now" on the last page), pinned to the WiX
 # version, in a cache under out\ (wix reads .wix\extensions in the current
 # folder) so no extension from this machine's global cache is used.
 $UiExt = "WixToolset.UI.wixext/$WixVersion"
@@ -325,7 +328,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "cannot add $Ext" }
   }
   & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt -ext $UtilExt `
-    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
+    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -d "Icon=$Icon" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
   Pop-Location

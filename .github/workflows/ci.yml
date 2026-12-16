@@ -304,6 +304,6 @@ jobs:
       - name: Install, check and remove the MSI
         shell: pwsh
         run: |
-          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi")
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "JARVIS-*-x64.msi")
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName

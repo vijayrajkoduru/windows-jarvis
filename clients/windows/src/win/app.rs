@@ -85,6 +85,7 @@ mod id {
     pub const BRAIN_URL: u16 = 143;
     pub const SPEAK: u16 = 150;
     pub const LOGIN: u16 = 151;
+    pub const PUSH_TO_TALK: u16 = 152;
     pub const CHECK: u16 = 200;
     pub const SAVE: u16 = 201;
     pub const ALLOW: u16 = crate::forms::ALLOW;
@@ -300,7 +301,7 @@ fn run() -> Result<(), String> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("Freefall"),
+            w!("JARVIS"),
             WS_POPUP,
             0,
             0,
@@ -516,8 +517,13 @@ fn session(
             return;
         }
     };
-    let mic = match monitor.listen_for_talk().and_then(|_| super::mic::WinMic::open()) {
-        Ok(m) => Some(m),
+    // Off, Ctrl+Space is never watched and the wake word does the talking.
+    let push_to_talk = settings.lock().map(|s| s.push_to_talk).unwrap_or(true);
+    let mic = match push_to_talk
+        .then(|| monitor.listen_for_talk().and_then(|_| super::mic::WinMic::open()))
+        .transpose()
+    {
+        Ok(m) => m,
         Err(e) => {
             post(Note::Error {
                 code: "no_voice".into(),
@@ -557,7 +563,7 @@ fn brain_python() -> Result<Python, String> {
         .unwrap_or_default();
     let env_python = std::env::var("FREEFALL_PYTHON").ok();
     brain_launch::find_python(&exe_dir, env_python.as_deref(), |p| p.exists())
-        .ok_or_else(|| "Python for the brain was not found: reinstall Freefall, or set FREEFALL_PYTHON".to_string())
+        .ok_or_else(|| "Python for the brain was not found: reinstall JARVIS, or set FREEFALL_PYTHON".to_string())
 }
 
 fn connect(
@@ -626,7 +632,7 @@ fn connect(
     c.start(Duration::from_secs(5)).map_err(|e| {
         if drive {
             format!(
-                "{e}: the brain did not allow Drive mode (one Freefall did not start allows it only in its own config)"
+                "{e}: the brain did not allow Drive mode (one JARVIS did not start allows it only in its own config)"
             )
         } else {
             e
@@ -661,7 +667,8 @@ fn on_note(n: Note) {
     let now = Instant::now();
     with_ui(|ui| {
         ui.model.on_note(&n, now);
-        if let Some(s) = app_menu::status(&n) {
+        let push_to_talk = ui.settings.lock().map(|s| s.push_to_talk).unwrap_or(true);
+        if let Some(s) = app_menu::status(&n, push_to_talk) {
             ui.status = s;
         }
         match &n {
@@ -711,9 +718,9 @@ fn refresh_tray() {
             Look::Idle
         };
         let tip = if s.onboarded {
-            app_model::tray_tip(&s.recipients(ui.openai_key), ui.connected)
+            app_model::tray_tip(&s.recipients(ui.openai_key), ui.connected, s.push_to_talk)
         } else {
-            "Freefall: not set up yet. Click to set it up.".into()
+            "JARVIS: not set up yet. Click to set it up.".into()
         };
         ui.tray.set(look, &tip);
     });
@@ -772,6 +779,7 @@ fn menu(hwnd: HWND) {
             private_app: s.private_app.clone(),
             start_at_login: startup::enabled(),
             onboarded: s.onboarded,
+            push_to_talk: s.push_to_talk,
         })
     }) else {
         return;
@@ -873,8 +881,8 @@ fn check_updates() {
         Ok(p) => p,
         Err(e) => return set_status(&e),
     };
-    let form = Form::new("Freefall updates")
-        .text("Asking GitHub whether a newer Freefall is out\u{2026}")
+    let form = Form::new("JARVIS updates")
+        .text("Asking GitHub whether a newer JARVIS is out\u{2026}")
         .button(IDCANCEL, "Cancel");
     let h = match winforms::open(
         form,
@@ -918,9 +926,9 @@ fn update_answer(python: Python, found: Check) {
             notes_url,
             size,
         } => return update_form(python, &current, &version, notes_url, size),
-        Check::UpToDate(message) => Form::new("Freefall updates").text(&message).button(forms::IDOK, "OK"),
+        Check::UpToDate(message) => Form::new("JARVIS updates").text(&message).button(forms::IDOK, "OK"),
         Check::Unavailable { message, releases_url } => {
-            let mut f = Form::new("Freefall updates").text(&message);
+            let mut f = Form::new("JARVIS updates").text(&message);
             if let Some(u) = releases_url {
                 f = f.button(id::RELEASES, "Open the releases page");
                 links.push((id::RELEASES, u));
@@ -942,11 +950,11 @@ fn update_answer(python: Python, found: Check) {
 
 /// A newer release: download it, prove it, and hand it to Windows Installer.
 fn update_form(python: Python, current: &str, version: &str, notes_url: Option<String>, size: u64) {
-    let mut form = Form::new("Freefall updates")
-        .text(&format!("Freefall {version} is available. You have {current}."))
+    let mut form = Form::new("JARVIS updates")
+        .text(&format!("JARVIS {version} is available. You have {current}."))
         .text(&format!(
-            "Freefall downloads it from GitHub ({}) and runs it only if it matches the release's signed \
-             manifest. Then Freefall closes and the installer starts; Windows asks you to approve it as \
+            "JARVIS downloads it from GitHub ({}) and runs it only if it matches the release's signed \
+             manifest. Then JARVIS closes and the installer starts; Windows asks you to approve it as \
              administrator.",
             app_update::size_words(size)
         ))
@@ -1020,12 +1028,13 @@ fn ask_form() {
         return;
     }
     let s = settings();
-    let form = Form::new("Ask Freefall")
+    let form = Form::new("Ask JARVIS")
         .text(&format!(
-            "Mode: {}. You can also hold Ctrl+Space and say it.",
-            mode_name(s.mode())
+            "Mode: {}. {} and say it instead.",
+            mode_name(s.mode()),
+            app_model::talk_hint(s.push_to_talk).trim_end_matches(" to talk")
         ))
-        .input(id::TASK, "What should Freefall do?", "", false)
+        .input(id::TASK, "What should JARVIS do?", "", false)
         .button(id::ASK, "Ask")
         .button(IDCANCEL, "Cancel");
     let opened = winforms::open(
@@ -1079,7 +1088,7 @@ fn confirm_form(r: freefall_client_core::protocol::ConfirmRequest) {
 fn drive_form() {
     let form = Form::new("Allow Drive mode?")
         .text(
-            "In Drive mode Freefall moves your mouse and types on your keyboard, in any app on your screen. \
+            "In Drive mode JARVIS moves your mouse and types on your keyboard, in any app on your screen. \
              A risky step (sending, deleting, paying) still waits for your OK. Moving the mouse or typing \
              yourself takes over; Esc twice stops everything.",
         )
@@ -1124,9 +1133,9 @@ fn app_name(text: &str) -> Option<String> {
 
 fn private_form() {
     let s = settings();
-    let form = Form::new("What Freefall may see")
+    let form = Form::new("What JARVIS may see")
         .text(
-            "The whole screen, or only the windows of one app (Private mode). In Private mode Freefall \
+            "The whole screen, or only the windows of one app (Private mode). In Private mode JARVIS \
              sees nothing else: other windows are black, and it stops if the app closes.",
         )
         .input(
@@ -1168,7 +1177,7 @@ fn private_form() {
 
 fn settings_form() {
     let s = settings();
-    let form = Form::new("Freefall settings")
+    let form = Form::new("JARVIS settings")
         .input(
             id::SECONDS,
             "Seconds to answer before a risky step is refused (1 to 30)",
@@ -1182,6 +1191,11 @@ fn settings_form() {
             false,
         )
         .check(id::SPEAK, "Speak replies aloud", s.speak_replies)
+        .check(
+            id::PUSH_TO_TALK,
+            "Hold Ctrl+Space to talk (off: say \"Jarvis\"; after JARVIS restarts)",
+            s.push_to_talk,
+        )
         .check(
             id::START_BRAIN,
             "Start the brain myself (uncheck to use one already running)",
@@ -1225,8 +1239,10 @@ fn settings_form() {
             }
             let speak = v.checked(id::SPEAK);
             let start_brain = v.checked(id::START_BRAIN);
+            let push_to_talk = v.checked(id::PUSH_TO_TALK);
             report(update(|s| {
                 s.confirm_seconds = seconds;
+                s.push_to_talk = push_to_talk;
                 s.stt_language = (!language.is_empty()).then_some(language);
                 s.speak_replies = speak;
                 s.start_brain = start_brain;
@@ -1264,13 +1280,13 @@ fn model_form(first_run: bool) {
         .map(|p| format!("{}: {}", p.name, p.key_hint))
         .collect();
     let title = if first_run {
-        "Set up Freefall (1 of 3): the model"
+        "Set up JARVIS (1 of 3): the model"
     } else {
         "Model and keys"
     };
     let form = Form::new(title)
         .text(
-            "Choose the model that plans what Freefall does. Keys are kept in Windows Credential Manager \
+            "Choose the model that plans what JARVIS does. Keys are kept in Windows Credential Manager \
              on this PC and given only to the brain this app starts.",
         )
         .text(&hints.join("\n"))
@@ -1486,14 +1502,14 @@ fn finish_model(choice: ModelChoice) -> Action {
 /// Setup step 2: who receives the screen, before anything is sent.
 fn consent_form(recipients: Vec<String>, first_run: bool) {
     let title = if first_run {
-        "Set up Freefall (2 of 3): what is shared"
+        "Set up JARVIS (2 of 3): what is shared"
     } else {
-        "Freefall shares with someone new"
+        "JARVIS shares with someone new"
     };
     let form = Form::new(title)
         .text(&app_model::first_run(&recipients))
         .text(
-            "It sends nothing until you hold Ctrl+Space or ask from the tray icon. Windows draws a yellow \
+            "It sends nothing until you talk to it or ask from the tray icon. Windows draws a yellow \
              border around what is shared. Esc twice stops everything.",
         )
         .button(id::AGREE, "I agree")
@@ -1522,21 +1538,27 @@ fn consent_form(recipients: Vec<String>, first_run: bool) {
 /// Setup step 3: how to use it.
 fn tips_form() {
     let s = settings();
-    let voice = if with_ui(|ui| ui.openai_key) == Some(true) {
+    // Speech to text set (a local one too), or the wake word does the talking.
+    let voice = if with_ui(|ui| ui.openai_key) == Some(true) || s.stt.is_some() || !s.push_to_talk {
         ""
     } else {
         " Voice needs an OpenAI key (speech to text): add one under Model and keys."
     };
-    let form = Form::new("Set up Freefall (3 of 3): ready")
+    let form = Form::new("Set up JARVIS (3 of 3): ready")
         .text(&format!(
-            "Hold Ctrl+Space and say what to do; let go to send. Or click the tray icon and type it.{voice}"
+            "{}. Or click the tray icon and type it.{voice}",
+            if s.push_to_talk {
+                "Hold Ctrl+Space and say what to do; let go to send"
+            } else {
+                "Say \"Jarvis\" and what to do"
+            }
         ))
         .text(&format!(
-            "Freefall starts in {} mode. Change it from the tray icon's menu, under Mode.",
+            "JARVIS starts in {} mode. Change it from the tray icon's menu, under Mode.",
             mode_name(s.mode())
         ))
         .check(id::SPEAK, "Speak replies aloud", s.speak_replies)
-        .check(id::LOGIN, "Start Freefall when I sign in", startup::enabled())
+        .check(id::LOGIN, "Start JARVIS when I sign in", startup::enabled())
         .button(id::OK, "Start");
     let r = winforms::open(
         form,

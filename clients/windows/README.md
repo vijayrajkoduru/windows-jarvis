@@ -116,7 +116,7 @@ in the menu bar. It has no console window.
   cannot reach it. (2) What is shared: the companies that receive the
   screen, voice and app text, named before anything is sent; "I agree" is
   remembered per company, and a new company asks again. (3) How to talk,
-  "Speak replies aloud" and "Start Freefall when I sign in".
+  "Speak replies aloud" and "Start JARVIS when I sign in".
 - **Keys** live in Windows Credential Manager (Windows Credentials > Generic,
   `Freefall:OPENAI_API_KEY` and so on), never in a file. Only the chosen
   model's key and the OpenAI key go to the brain, in its environment.
@@ -128,19 +128,24 @@ in the menu bar. It has no console window.
   `%LOCALAPPDATA%\Freefall\Logs\brain.log`; when it fails to start, the app
   says why in one line with keys and the token blanked out. The app's own log
   (`app.log`, next to it) has states and errors, never keys or what you said.
-- **Talking:** hold Ctrl+Space, or click the icon and type. The pill at the
+- **Talking:** hold Ctrl+Space, or click the icon and type. With Settings'
+  "Hold Ctrl+Space to talk" unticked (`push_to_talk: false`, read when the
+  app starts), Ctrl+Space is never watched and stays the other apps' own;
+  talking is then by the wake word: say "Jarvis" and the task
+  (`jarvis/jarvis_ears.py`, a local listener that hands tasks to the
+  running brain). The pill at the
   bottom of the screen says Listening, Thinking, Working, Waiting for you,
   Done or Stopped, and the brain's replies show above it. The pill is left out
   of screen captures (`WDA_EXCLUDEFROMCAPTURE`), never takes focus and lets
   clicks through.
-- **Risky steps ask.** A step the safety check asks about opens "Freefall
+- **Risky steps ask.** A step the safety check asks about opens "JARVIS
   asks first", always on top. "Don't allow" is the default button, and no
   answer within the countdown (the brain's, or Settings' 1 to 30 s, whichever
   is shorter) is no. Stop, or Esc twice, answers every open question no.
 - **Esc twice** stops a running task, a talk or a question. With nothing
   running, Esc is yours: it does not restart anything.
 - **The menu** (right click): Ask, Stop, Mode (Dry run, Background, Guide,
-  Drive), what Freefall may see (whole screen or one app: Private mode),
+  Drive), what JARVIS may see (whole screen or one app: Private mode),
   Speak replies aloud, Model and keys, Settings, the brain's log, Check for
   updates, Start when I sign in (the user's own Run key, no administrator
   rights), Run setup again, Quit. Drive mode asks once, with the word `drive` typed in a form.
@@ -230,7 +235,17 @@ stopped by hand before it finished; CI runs it).
 
 ## Packaging
 
-`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
+This fork shows itself as **JARVIS**: the Start menu entry, Apps and
+features, the tray tooltip and menu, and every window say JARVIS, with the
+gold icon `assets/jarvis.ico` (made from `assets/jarvis.png` by
+`assets/make_ico.py`). The tray draws it (`overlay_model::icon_bgra`, a cyan
+dot while it works, grey while offline), `build.rs` puts it in both
+programs, and the installer uses it for the Start menu and Apps and features.
+Inside, the names stay Freefall's: the install folder, `%APPDATA%\Freefall`,
+the Credential Manager entries, the sign-in Run value and the window
+classes, so an installed Freefall upgrades in place and keeps its keys.
+
+`packaging/build-msi.ps1` builds `JARVIS-<version>-x64.msi` (WiX 5, pinned):
 the tray app and the terminal client in `bin\` (added to PATH), the
 python.org Windows embeddable Python in `brain\python\` (version and SHA-256
 pinned in the script), the brain and its dependencies next to it, and two
@@ -238,11 +253,11 @@ launchers for a terminal: `freefall-brain.cmd` starts the brain on loopback,
 `freefall.cmd` asks for tasks.
 
 - **What a user sees.** The installer shows the license, its progress and a
-  last page that says where Freefall was installed, with "Start Freefall now"
+  last page that says where JARVIS was installed, with "Start JARVIS now"
   ticked (WiX's UI and Util extensions, pinned to the WiX version; the app
-  starts as the user, never elevated). The Start menu entry "Freefall" (all
+  starts as the user, never elevated). The Start menu entry "JARVIS" (all
   users) starts the tray app, which starts the brain itself. Apps and features
-  lists Freefall with links to the project and its issues, and removes it;
+  lists JARVIS, with its icon and links to the project and its issues, and removes it;
   removing it also deletes the remover's "Start when I sign in" entry (the
   app runs once as that user with `--forget-sign-in`), and an upgrade keeps
   it.

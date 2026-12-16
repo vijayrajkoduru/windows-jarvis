@@ -154,6 +154,10 @@ pub struct Settings {
     pub start_brain: bool,
     /// Private mode: only this app's windows (its executable name).
     pub private_app: Option<String>,
+    /// Hold Ctrl+Space to talk. Off, Ctrl+Space stays the other apps' own
+    /// and talking is by the wake word ("Jarvis", clients/windows/jarvis);
+    /// takes effect the next time the app starts.
+    pub push_to_talk: bool,
 }
 
 impl Default for Settings {
@@ -171,6 +175,7 @@ impl Default for Settings {
             brain_url: DEFAULT_BRAIN_URL.into(),
             start_brain: true,
             private_app: None,
+            push_to_talk: true,
         }
     }
 }
@@ -330,20 +335,36 @@ pub fn list(names: &[String]) -> String {
 /// The setup screen's disclosure, shown before any frame is sent.
 pub fn first_run(recipients: &[String]) -> String {
     if recipients.is_empty() {
-        return "Freefall reads your screen, your voice and the text of the app you are using on this PC only, \
+        return "JARVIS reads your screen, your voice and the text of the app you are using on this PC only, \
                 while it is running."
             .into();
     }
     format!(
-        "Freefall sends your screen, your voice and the text of the app you are using to {}, while it is running.",
+        "JARVIS sends your screen, your voice and the text of the app you are using to {}, while it is running.",
         list(recipients)
     )
 }
 
+/// How to talk: hold the talk keys, or say the wake word.
+pub fn talk_hint(push_to_talk: bool) -> &'static str {
+    if push_to_talk {
+        "Hold Ctrl+Space to talk"
+    } else {
+        "Say \"Jarvis\" to talk"
+    }
+}
+
+/// [`talk_hint`] inside a sentence: "hold Ctrl+Space to talk".
+pub fn talk_hint_in_sentence(push_to_talk: bool) -> String {
+    let hint = talk_hint(push_to_talk);
+    hint[..1].to_lowercase() + &hint[1..]
+}
+
 /// The tray tooltip: what is sent, and how to talk.
-pub fn tray_tip(recipients: &[String], connected: bool) -> String {
+pub fn tray_tip(recipients: &[String], connected: bool, push_to_talk: bool) -> String {
+    let hint = talk_hint(push_to_talk);
     if !connected {
-        return "Freefall: hold Ctrl+Space to talk. Not sending anything.".into();
+        return format!("JARVIS: {}. Not sending anything.", talk_hint_in_sentence(push_to_talk));
     }
     let what = if recipients.is_empty() {
         "Stays on this PC".to_string()
@@ -351,7 +372,7 @@ pub fn tray_tip(recipients: &[String], connected: bool) -> String {
         format!("Shared with {} when you ask", list(recipients))
     };
     // Shell_NotifyIcon keeps at most 127 characters.
-    let tip = format!("Freefall: {what}. Hold Ctrl+Space to talk.");
+    let tip = format!("JARVIS: {what}. {hint}.");
     tip.chars().take(127).collect()
 }
 
@@ -450,15 +471,19 @@ mod tests {
         assert_eq!(list(&["A".into(), "B".into(), "C".into()]), "A, B and C");
         assert_eq!(
             first_run(&["OpenAI".into()]),
-            "Freefall sends your screen, your voice and the text of the app you are using to OpenAI, while it is running."
+            "JARVIS sends your screen, your voice and the text of the app you are using to OpenAI, while it is running."
         );
         assert!(first_run(&[]).contains("on this PC only"));
         assert_eq!(
-            tray_tip(&["OpenAI".into()], true),
-            "Freefall: Shared with OpenAI when you ask. Hold Ctrl+Space to talk."
+            tray_tip(&["OpenAI".into()], true, true),
+            "JARVIS: Shared with OpenAI when you ask. Hold Ctrl+Space to talk."
         );
-        assert!(tray_tip(&[], false).contains("Not sending anything"));
+        assert_eq!(
+            tray_tip(&[], true, false),
+            "JARVIS: Stays on this PC. Say \"Jarvis\" to talk."
+        );
+        assert!(tray_tip(&[], false, true).contains("Not sending anything"));
         let many: Vec<String> = (0..40).map(|i| format!("Company {i}")).collect();
-        assert!(tray_tip(&many, true).chars().count() <= 127);
+        assert!(tray_tip(&many, true, true).chars().count() <= 127);
     }
 }

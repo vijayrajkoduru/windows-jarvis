@@ -161,51 +161,79 @@ pub fn round_rect_alpha(x: u32, y: u32, w: u32, h: u32, r: f32) -> u8 {
     (hits * 255 / 16) as u8
 }
 
-/// The tray icon, `size` square, as premultiplied BGRA rows top down: a
-/// blue drop, with an orange dot while Freefall listens or works, and grey
-/// while it is not connected.
+/// The app's icon: assets/jarvis.ico, made from the owner's artwork by
+/// assets/make_ico.py. Every image in it is a 32-bit BMP, 16 to 256 pixels.
+const ICO: &[u8] = include_bytes!("../assets/jarvis.ico");
+
+/// The smallest image of [`ICO`] at least `want` pixels wide (else the
+/// largest) as straight-alpha BGRA rows top down, with its side.
+fn ico_image(want: u32) -> (u32, &'static [u8], usize) {
+    let le16 = |i: usize| u16::from_le_bytes([ICO[i], ICO[i + 1]]) as usize;
+    let le32 = |i: usize| u32::from_le_bytes([ICO[i], ICO[i + 1], ICO[i + 2], ICO[i + 3]]) as usize;
+    let entries = (0..le16(4)).map(|n| {
+        let e = 6 + 16 * n;
+        let side = if ICO[e] == 0 { 256 } else { ICO[e] as u32 };
+        (side, le32(e + 12))
+    });
+    let fits = entries
+        .clone()
+        .filter(|(side, _)| *side >= want)
+        .min_by_key(|(side, _)| *side);
+    let (side, offset) = fits
+        .or_else(|| entries.max_by_key(|(side, _)| *side))
+        .expect("the icon has images");
+    // Past the BITMAPINFOHEADER: the rows, bottom up.
+    (side, ICO, offset + le32(offset))
+}
+
+/// The tray and window icon, `size` square, as premultiplied BGRA rows top
+/// down: the JARVIS artwork, with a cyan dot while JARVIS listens or works,
+/// and grey while it is not connected.
 pub fn icon_bgra(size: u32, active: bool, connected: bool) -> Vec<u8> {
+    let (side, ico, bits) = ico_image(size);
+    let at = |x: u32, y: u32| {
+        let i = bits + (((side - 1 - y) * side + x) * 4) as usize;
+        [ico[i], ico[i + 1], ico[i + 2], ico[i + 3]]
+    };
     let s = size as f32;
-    let (cx, cy, r) = (s * 0.5, s * 0.62, s * 0.3);
-    let tip = s * 0.08;
-    let in_drop = |x: f32, y: f32| {
-        if (x - cx).powi(2) + (y - cy).powi(2) <= r * r {
-            return true;
-        }
-        // The point above the circle: inside the two tangents from the tip.
-        if y < tip || y > cy {
-            return false;
-        }
-        let d = cy - tip;
-        let half = r * (y - tip) / d * (d / (d * d - r * r).sqrt()).min(1.6);
-        (x - cx).abs() <= half.min(r)
-    };
-    let (dx, dy, dr) = (s * 0.78, s * 0.22, s * 0.18);
-    let in_dot = |x: f32, y: f32| active && (x - dx).powi(2) + (y - dy).powi(2) <= dr * dr;
-    let drop = if connected {
-        [0xDD, 0x63, 0x3E]
-    } else {
-        [0x98, 0x8D, 0x8B]
-    };
-    let dot = [0x15, 0x6B, 0xF7];
+    let (dx, dy, dr, rim) = (s * 0.80, s * 0.20, s * 0.17, s * 0.05);
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
-            let (mut n_drop, mut n_dot) = (0u32, 0u32);
+            // 4x4 samples per pixel, premultiplied as they are added up.
+            let (mut sum, mut dot, mut edge) = ([0u32; 4], 0u32, 0u32);
             for sy in 0..4 {
                 for sx in 0..4 {
-                    let px = x as f32 + (sx as f32 + 0.5) / 4.0;
-                    let py = y as f32 + (sy as f32 + 0.5) / 4.0;
-                    if in_dot(px, py) {
-                        n_dot += 1;
-                    } else if in_drop(px, py) {
-                        n_drop += 1;
+                    let (px, py) = (x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0);
+                    let src = at(
+                        ((px * side as f32 / s) as u32).min(side - 1),
+                        ((py * side as f32 / s) as u32).min(side - 1),
+                    );
+                    let a = src[3] as u32;
+                    for i in 0..3 {
+                        sum[i] += src[i] as u32 * a / 255;
+                    }
+                    sum[3] += a;
+                    let d = ((px - dx).powi(2) + (py - dy).powi(2)).sqrt();
+                    if active && d <= dr {
+                        dot += 1;
+                    } else if active && d <= dr + rim {
+                        edge += 1;
                     }
                 }
             }
-            let a = (n_drop + n_dot) * 255 / 16;
-            let mix = |i: usize| ((drop[i] as u32 * n_drop + dot[i] as u32 * n_dot) * 255 / 16 / 255) as u8;
-            out.extend([mix(0), mix(1), mix(2), a as u8]);
+            let mut p = sum.map(|v| v / 16);
+            if !connected {
+                let grey = (p[0] * 29 + p[1] * 150 + p[2] * 77) / 256 * 3 / 4;
+                p = [grey, grey, grey, p[3]];
+            }
+            // The dot over the art: cyan, with a dark rim to stand out on gold.
+            let mix = |base: u32, top: u32| (top * (dot + edge) * 255 + base * (16 - dot - edge) * 255) / 16 / 255;
+            let top = |i: usize| ([0xFF, 0xD3, 0x29][i] * dot + [0x14, 0x0B, 0x0B][i] * edge) / (dot + edge).max(1);
+            if dot + edge > 0 {
+                p = [mix(p[0], top(0)), mix(p[1], top(1)), mix(p[2], top(2)), mix(p[3], 255)];
+            }
+            out.extend(p.map(|v| v.min(255) as u8));
         }
     }
     out
@@ -299,25 +327,34 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_a_drop_with_a_dot_when_active() {
+    fn the_icon_is_the_jarvis_art_with_a_dot_when_active() {
         let px = |b: &[u8], size: u32, x: u32, y: u32| {
             let i = ((y * size + x) * 4) as usize;
             [b[i], b[i + 1], b[i + 2], b[i + 3]]
         };
+        for size in [16, 20, 24, 28, 32, 48, 64, 256, 300] {
+            let idle = icon_bgra(size, false, true);
+            assert_eq!(idle.len(), (size * size * 4) as usize, "{size}");
+            assert!(px(&idle, size, 0, 0)[3] < 10, "round corners are clear at {size}");
+            assert_eq!(px(&idle, size, size / 2, size / 2)[3], 255, "{size}");
+            // Premultiplied: no channel above alpha.
+            assert!(idle.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        }
         let idle = icon_bgra(32, false, true);
-        assert_eq!(idle.len(), 32 * 32 * 4);
-        assert_eq!(
-            px(&idle, 32, 16, 20),
-            [0xDD, 0x63, 0x3E, 255],
-            "the drop's body is blue"
-        );
-        assert_eq!(px(&idle, 32, 0, 0)[3], 0, "the corners are clear");
-        assert_eq!(px(&idle, 32, 25, 7)[3], 0, "no dot");
+        let gold = idle
+            .chunks(4)
+            .filter(|p| p[2] > 160 && p[2] > p[1] && p[1] > p[0])
+            .count();
+        assert!(gold > 32 * 32 / 8, "gold art: {gold}");
+        assert!(px(&idle, 32, 3, 16)[2] < 60, "the background is dark");
         let busy = icon_bgra(32, true, true);
-        assert_eq!(px(&busy, 32, 25, 7), [0x15, 0x6B, 0xF7, 255], "an orange dot");
+        assert_eq!(px(&busy, 32, 25, 6), [0xFF, 0xD3, 0x29, 255], "a cyan dot");
+        assert_ne!(px(&idle, 32, 25, 6), [0xFF, 0xD3, 0x29, 255], "no dot when idle");
         let offline = icon_bgra(32, false, false);
-        assert_eq!(px(&offline, 32, 16, 20), [0x98, 0x8D, 0x8B, 255]);
-        // Premultiplied: no channel above alpha.
+        assert!(
+            offline.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]),
+            "grey while offline"
+        );
         assert!(busy.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
     }
 }

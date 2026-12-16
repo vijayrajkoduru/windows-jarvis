@@ -61,9 +61,9 @@ pub fn disclosure(a: &Args) -> String {
         ""
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends.{acting}{listening} \
+        "JARVIS is sharing {what} with the brain at {} until this run ends.{acting}{listening} \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
+         Esc twice may not reach JARVIS while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
         a.brain
     )

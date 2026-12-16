@@ -78,6 +78,8 @@ pub struct MenuState {
     pub private_app: Option<String>,
     pub start_at_login: bool,
     pub onboarded: bool,
+    /// Ctrl+Space talks; off, the wake word does.
+    pub push_to_talk: bool,
 }
 
 pub const MODES: [(u32, Mode, &str); 4] = [
@@ -103,9 +105,9 @@ pub fn menu(s: &MenuState) -> Vec<MenuItem> {
     if !s.onboarded {
         return vec![
             with(item(0, &s.status), false, false, false),
-            item(cmd::SETUP, "Set up Freefall\u{2026}"),
+            item(cmd::SETUP, "Set up JARVIS\u{2026}"),
             MenuItem::Separator,
-            item(cmd::QUIT, "Quit Freefall"),
+            item(cmd::QUIT, "Quit JARVIS"),
         ];
     }
     let modes = MODES
@@ -119,15 +121,15 @@ pub fn menu(s: &MenuState) -> Vec<MenuItem> {
         Some(app) => format!("Only {app} (Private mode)\u{2026}"),
         None => "Whole screen (change\u{2026})".to_string(),
     };
+    let ask = if s.push_to_talk {
+        "Ask JARVIS\u{2026}\tor hold Ctrl+Space"
+    } else {
+        "Ask JARVIS\u{2026}\tor say \"Jarvis\""
+    };
     let mut out = vec![
         with(item(0, &s.status), false, false, false),
         MenuItem::Separator,
-        with(
-            item(cmd::ASK, "Ask Freefall\u{2026}\tor hold Ctrl+Space"),
-            s.connected,
-            false,
-            false,
-        ),
+        with(item(cmd::ASK, ask), s.connected, false, false),
         with(item(cmd::STOP, "Stop\tEsc twice"), s.busy, false, false),
     ];
     if s.offline {
@@ -149,7 +151,7 @@ pub fn menu(s: &MenuState) -> Vec<MenuItem> {
         with(item(cmd::LOGIN, "Start when I sign in"), true, s.start_at_login, false),
         item(cmd::SETUP, "Run setup again\u{2026}"),
         MenuItem::Separator,
-        item(cmd::QUIT, "Quit Freefall"),
+        item(cmd::QUIT, "Quit JARVIS"),
     ]);
     out
 }
@@ -163,10 +165,10 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// The status line for a session note; None when the note does not change it.
-pub fn status(n: &Note) -> Option<String> {
+pub fn status(n: &Note, push_to_talk: bool) -> Option<String> {
     Some(match n {
         Note::Connecting => "Connecting to the brain\u{2026}".into(),
-        Note::Ready => "Ready: hold Ctrl+Space to talk".into(),
+        Note::Ready => format!("Ready: {}", crate::app_model::talk_hint_in_sentence(push_to_talk)),
         Note::Lost { .. } => "Lost the brain. Trying again\u{2026}".into(),
         Note::Unreachable(why) => format!("Not connected: {}", clip(why, 90)),
         Note::Listening(true) => "Listening\u{2026}".into(),
@@ -194,6 +196,7 @@ mod tests {
             private_app: None,
             start_at_login: false,
             onboarded: true,
+            push_to_talk: true,
         }
     }
 
@@ -264,18 +267,25 @@ mod tests {
 
     #[test]
     fn the_status_line_says_what_the_session_is_doing() {
-        assert_eq!(status(&Note::Ready).unwrap(), "Ready: hold Ctrl+Space to talk");
-        assert_eq!(status(&Note::Unreachable("x".into())).unwrap(), "Not connected: x");
-        let long = status(&Note::Unreachable("y".repeat(200))).unwrap();
+        assert_eq!(status(&Note::Ready, true).unwrap(), "Ready: hold Ctrl+Space to talk");
+        assert_eq!(status(&Note::Ready, false).unwrap(), "Ready: say \"Jarvis\" to talk");
+        assert_eq!(
+            status(&Note::Unreachable("x".into()), true).unwrap(),
+            "Not connected: x"
+        );
+        let long = status(&Note::Unreachable("y".repeat(200)), true).unwrap();
         assert_eq!(long.chars().count(), "Not connected: ".len() + 90);
         assert_eq!(
-            status(&Note::Task {
-                state: "done".into(),
-                title: "Open notes".into()
-            })
+            status(
+                &Note::Task {
+                    state: "done".into(),
+                    title: "Open notes".into()
+                },
+                true
+            )
             .unwrap(),
             "Done: Open notes"
         );
-        assert_eq!(status(&Note::Say("hi".into())), None);
+        assert_eq!(status(&Note::Say("hi".into()), true), None);
     }
 }
