@@ -35,7 +35,17 @@ class Now:
         self.start = lambda: target(*args)
 
 
-def hear(monkeypatch, *texts, reply=None):
+class Telugu:
+    """The Telugu recogniser: what it writes for each stretch of speech."""
+
+    def __init__(self, *heard):
+        self.heard = list(heard)
+
+    def hear(self, pcm):
+        return self.heard.pop(0) if self.heard else ""
+
+
+def hear(monkeypatch, *texts, reply=None, telugu=(), sure=0.9):
     """Each text through a listener; the sign's states and the requests sent."""
     sent = []
 
@@ -49,9 +59,9 @@ def hear(monkeypatch, *texts, reply=None):
     monkeypatch.setattr(ears, "beep", lambda kind: None)
     monkeypatch.setattr(ears.threading, "Thread", Now)
     sign = FakeSign()
-    jarvis = ears.Jarvis(sign=sign)
+    jarvis = ears.Jarvis(sign=sign, telugu=Telugu(*telugu))
     for text in texts:
-        monkeypatch.setattr(ears, "transcribe", lambda pcm, text=text: text)
+        monkeypatch.setattr(ears, "transcribe", lambda pcm, text=text: (text, sure))
         jarvis.hear(None)
     return [s for s, _ in sign.seen if s != "thinking"], sent, sign.seen
 
@@ -428,3 +438,122 @@ def test_the_sign_says_when_the_users_hands_stopped_a_task(monkeypatch):
 
 def test_open_alone_waits_for_what_to_open(monkeypatch):
     assert hear(monkeypatch, "Jarvis, open", "Notepad")[1] == [("run_task", "open Notepad")]
+
+
+te = ears.jarvis_telugu
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("బ్రౌజర్ ఓపెన్ చేయి", "open browser"),
+        ("వాట్సాప్ తెరువు", "open WhatsApp"),
+        ("యూట్యూబ్ ఓపెన్ చై", "open YouTube"),
+        ("ఫై ఎక్స్పోరర్ ఓపన్ చేయ", "open File Explorer"),
+        ("బ్రౌజర్ సెకండ్ స్క్రీన్ లో ఓపెన్ చేయి", "open browser on the second screen"),
+        ("ఫైల్ ఎక్స్ప్లోరర్ కుడివైపు పెట్టు", "keep File Explorer on the right side"),
+        ("బౌజర్ ని ఎడమ వైపు ఉటి", "keep browser on the left side"),
+        ("దీన్ని వేరే స్క్రీన్ లో పెట్టు", "keep this on the other screen"),
+        ("ఫైల్ ఎక్స్ప్లోరర్ క్లోజ్ చేయి", "close File Explorer"),
+        ("నోట్ ప్యాడ్ మూసే", "close Notepad"),
+        ("ఇది పెద్దది చేయి", "maximize this"),
+        ("బ్రౌజర్ మినిమైజ్ చేయి", "minimize browser"),
+        ("కిందకి స్క్రోల్ చేయి", "scroll down"),
+        ("పైకి స్క్రోల్ చేయి", "scroll up"),
+        ("ఆపు", "stop"),
+        # For the model: a name it does not know, more steps, a question, nothing named to close.
+        ("టాలీ ఓపెన్ చేయి", None),
+        ("నోట్ ప్యాడ్ ఓపెన్ చేసి హలో అని టైప్ చేయి", None),
+        ("ఈ రోజు వాతావరణం ఎలా ఉంది", None),
+        ("వీడియో ఆపు", None),
+        ("ఇది మూసెయ్", None),
+        ("యూట్యూబ్ లో చేపల కూర వెతుకు", None),
+    ],
+)
+def test_everyday_telugu_needs_no_model(said, done):
+    assert te.is_telugu(said) and te.command(said, ears.jarvis_links.Names()) == done
+
+
+@pytest.mark.parametrize(
+    "english",
+    ["ఓపెన్ ద బ్రౌజర్", "కీప్ ఫైల్ ఎక్స్ప్లోరర్ ఆన్ ద రైట్ సైడ్", "ఐ థింక్ వీ షుడ్ గో టు ద మార్కెట్ టుమారో మార్నింగ్", "స్టాప్"],
+)
+def test_english_in_telugu_letters_is_not_telugu(english):
+    assert not te.is_telugu(english)
+
+
+@pytest.mark.parametrize("name", ["జార్విస్", "జార్వీస్", "జార్వస్", "జార్మిస్", "హే జార్విస్"])
+def test_the_name_in_telugu_letters(name):
+    assert te.after_name(f"{name} ఆపు") == "ఆపు" and te.after_name(name) == ""
+    assert te.after_name("రేపు మనం మార్కెట్ కి వెళ్దాం") is None
+
+
+def test_the_recognisers_doubled_signs_are_one():
+    assert te.tidy("జార్విీస్  ఎక్స్ప్్లోరర్") == "జార్విస్ ఎక్స్ప్లోరర్"
+
+
+def test_a_telugu_command_is_done_and_shown_in_english(monkeypatch):
+    _, sent, seen = hear(monkeypatch, "Jarvis, browser, open chain.", telugu=["బ్రౌజర్ ఓపెన్ చేయి"], sure=0.7)
+    assert sent == [("run_task", "open browser")] and seen[-1] == ("sent", "On it: open browser")
+    assert hear(monkeypatch, "Jarvis Appu.", telugu=["జార్విస్ ఆపు"], sure=0.6)[:2] == (["stopped"], [("stop", None)])
+
+
+def test_other_telugu_goes_to_the_model_as_it_was_said(monkeypatch, names):
+    said = "ఈ రోజు వాతావరణం ఎలా ఉంది"
+    _, sent, seen = hear(monkeypatch, "Jarvis, Iroju Vata or Melandi.", telugu=[f"జార్విస్ {said}"], sure=0.5)
+    text = sent[0][1]
+    assert text.startswith(f"{said}\n") and "Iroju Vata or Melandi" in text and "Anna Bakes" in text
+    assert seen[-1] == ("sent", f"On it: {said}")
+
+
+def test_telugu_after_the_name_alone_and_in_two_parts(monkeypatch):
+    heard = ["జార్విస్", "నోట్ ప్యాడ్ ఓపెన్ చేసి", "హలో అని టైప్ చేయి"]
+    states, sent, _ = hear(monkeypatch, "Jarvis.", "Note pad open Jessie", "Hello Annie type J", telugu=heard, sure=0.5)
+    assert states == ["wake", "wake", "sent"]
+    assert sent[0][1].startswith("నోట్ ప్యాడ్ ఓపెన్ చేసి హలో అని టైప్ చేయి\n")
+
+
+def test_plain_english_is_not_listened_to_twice_and_other_talk_not_at_all(monkeypatch):
+    class Never:
+        def hear(self, pcm):
+            pytest.fail("not needed")
+
+    monkeypatch.setitem(hear.__globals__, "Telugu", lambda *heard: Never())
+    assert hear(monkeypatch, "Jarvis, open Notepad.")[1] == [("run_task", "open Notepad")]
+    assert hear(monkeypatch, "Amma phone, Jai Sindhi", sure=0.4)[1] == []
+
+
+def test_english_works_without_the_telugu_model(monkeypatch, tmp_path):
+    assert not te.Recogniser(tmp_path).load() and te.Recogniser(tmp_path).hear(None) == ""
+    assert hear(monkeypatch, "Jarvis, open Notepad.", sure=0.3)[1] == [("run_task", "open Notepad")]
+
+
+@pytest.mark.parametrize(
+    "heard, sent",
+    [("Jarvis opened the browser.", "open the browser"), ("Jarvis, Open, YouTube.", "open YouTube")],
+)
+def test_how_whisper_writes_a_command_at_times(monkeypatch, heard, sent):
+    assert hear(monkeypatch, heard)[1] == [("run_task", sent)]
+
+
+def test_whispers_own_hint_is_no_task(monkeypatch):
+    assert hear(monkeypatch, "Jarvis is a computer assistant.", sure=0.5)[:2] == (["missed"], [])
+
+
+def test_a_new_task_takes_the_place_of_a_running_one(monkeypatch):
+    calls = []
+
+    def control(op, **args):
+        calls.append(op)
+        return {"error": "busy, stop the active task first"} if calls == ["run_task"] else {"value": "ok"}
+
+    monkeypatch.setattr(ears, "control", control)
+    assert ears.start("open Notepad") == {"value": "ok"} and calls == ["run_task", "stop", "run_task"]
+
+
+def test_the_quiet_end_is_cut():
+    np = ears.np
+    loud = (np.sin(np.arange(16000)) * 8000).astype(np.int16)
+    cut = ears.without_quiet_end(np.concatenate([loud, np.zeros(16000, np.int16)]))
+    assert 16000 + 4800 - 480 <= len(cut) <= 16000 + 4800 + 480
+    assert len(ears.without_quiet_end(np.zeros(16000, np.int16))) == 16000

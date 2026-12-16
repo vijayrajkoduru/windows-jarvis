@@ -141,7 +141,21 @@ in the menu bar. It has no console window.
   listener at once, without a model, a key or a click
   (`jarvis/jarvis_windows.py`, which must be next to it); a window that is
   not open goes to the model. Closing asks the app as its X does, so unsaved
-  work still brings up the app's own question. The app's own pill at the
+  work still brings up the app's own question. "open YouTube and search for X",
+  "search for X on Google" and "go to YouTube" open by their address
+  (`jarvis/jarvis_links.py`), "in screen 1" or "on the second screen" after it
+  puts the window there, and `%LOCALAPPDATA%\JARVIS\names.json` holds names of
+  your own as the recogniser writes them. A new task takes the place of one
+  that still runs.
+- **Telugu.** Whisper's English model hears the name; a second recogniser
+  (`jarvis/jarvis_telugu.py`: a NeMo conformer, `model.int8.onnx`, in the
+  folder `JARVIS_TELUGU_MODEL` names) writes the Telugu, also on this PC.
+  Everyday requests ("బ్రౌజర్ ఓపెన్ చేయి", "ఫైల్ ఎక్స్‌ప్లోరర్ కుడి వైపు పెట్టు",
+  "కిందకి స్క్రోల్ చేయి", "ఆపు") are done at once; any other goes to the model in
+  Telugu. It needs `pip install --no-deps onnx-asr==0.12.0 onnxruntime==1.32.0`
+  in the listener's Python; without them, or without the model, JARVIS
+  understands English only.
+- **The pill and the sign.** The app's own pill at the
   bottom of the screen says Listening, Thinking, Working, Waiting for you,
   Done or Stopped, and the brain's replies show above it. The pill is left out
   of screen captures (`WDA_EXCLUDEFROMCAPTURE`), never takes focus and lets
@@ -150,7 +164,9 @@ in the menu bar. It has no console window.
   app in the Start menu's list, a home folder (Downloads, Documents, ...),
   "the browser", an open window with that name in its title, or a well-known
   site ("WhatsApp" without the app is WhatsApp Web). An app that is open
-  comes forward instead of starting twice. A misheard name opens the one app
+  comes forward instead of starting twice. Ctrl+L, or an address with
+  Return, goes to the window in front only when that is a browser or File
+  Explorer; else the model is told to open the address instead. A misheard name opens the one app
   that is nearly the same ("Flame Explorer" is File Explorer); a name nothing
   has goes to the model. Only http, https and plain mailto addresses are
   opened, never file:, script or app schemes (`core/src/open.rs`,

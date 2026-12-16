@@ -75,7 +75,7 @@ _ALIASES = (
     (re.compile(r"\b(?:vs|v s|visual studio) code\b", re.I), ("code",)),
 )
 # How Whisper hears "keep" at times: meant only when a window is named after it.
-_MISHEARD = re.compile(r"^(?:hit|kept|keeps|kit)\s+", re.IGNORECASE)
+_MISHEARD = re.compile(r"^(?:hit|kept|keeps|kit|kipp?\w{0,2})\W+", re.IGNORECASE)
 _AGAIN = re.compile(r"[.,;]\s*(?:keep|hit|put)\s+it$", re.IGNORECASE)  # "... right side. Keep it"
 # Not windows to move: the desktop, the taskbar, and Windows' own surfaces.
 _SHELL = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"}

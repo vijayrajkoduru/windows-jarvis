@@ -45,6 +45,7 @@ from collections import deque
 from pathlib import Path
 
 import jarvis_links
+import jarvis_telugu
 import jarvis_windows
 import numpy as np
 
@@ -66,7 +67,7 @@ GUARD_PORT = 48179  # one listener per user session
 
 WAKE = re.compile(
     r"^\W*(?:(?:hey|hi|hay|hello|hallo|okay|ok|oh|a)\W+)?"
-    r"(?:jarvis|jarvice|jarvas|jarves|jervis|javis|jarvi|jarvish|jarwis|jarbis|garvis|zarvis|charvis)\b[\s,.!?:;'\"-]*(.*)$",
+    r"(?:jarvis|jarvice|jarvas|jarves|jervis|javis|jarvi|jarvish|jarwis|jarbis|garvis|zarvis|charvis|jar[vwbmn]i?[sz]\w{0,2})\b[\s,.!?:;'\"-]*(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 STOP = re.compile(r"^\W*(?:stop|stop it|cancel|halt|that'?s enough)\W*$", re.IGNORECASE)
@@ -76,6 +77,13 @@ UNFINISHED = re.compile(
     r"|^keep(?:\s+\w+){1,3}$|^(?:move|put|shift|place)\s+(?:this|it)$|^(?:open|close|search|go)$",
     re.IGNORECASE,
 )
+# An English request begins with one of these; a Telugu one has its verb last.
+ENGLISH = re.compile(
+    r"^(?:please|can|could|open|close|quit|exit|keep|put|move|snap|maximi[sz]e|minimi[sz]e|make|scroll|stop|go|search|find"
+    r"|show|play|pause|type|write|press|click|take|send|read|tell|what|which|who|how|when|where|why|is|are|do|turn|skip)\b",
+    re.IGNORECASE,
+)
+SURE = 0.8  # how sure Whisper is of plainly spoken English; Telugu read as English is mostly under it
 # "open Notepad and type hello": two commands the brain runs without a model.
 OPEN_TYPE = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+)*open\s+(?:the\s+|my\s+)?([\w .'&+-]{1,40}?)(?:\s+app)?,?\s+and\s+(?:then\s+)?"
@@ -96,6 +104,16 @@ NOISE = re.compile(
     r"^\W*(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|\w|thank you\W*|thanks for watching\W*|you|bye\W*|okay\W*|)\W*$",
     re.IGNORECASE,
 )
+
+
+# Whisper's hint (start-voice.ps1), written out for a sound it could not make out.
+HINT = re.compile(r"^\W*(?:is a computer assistant|names?\W+jarvis)\b", re.IGNORECASE)
+_VERB = re.compile(r"^(open|close|maximi[sz]e|minimi[sz]e|play|search)(?:e?d)?\s*[,.]?\s+", re.IGNORECASE)
+
+
+def as_command(cmd: str) -> str:
+    """ "opened the browser", "Close, WhatsApp": how Whisper writes a command at times."""
+    return _VERB.sub(r"\1 ", cmd)
 
 
 def looped(text: str) -> bool:
@@ -162,7 +180,19 @@ def to_16k(x: np.ndarray, rate: int) -> np.ndarray:
     return np.interp(t, np.arange(len(x)), x.astype(np.float32)).astype(np.int16)
 
 
-def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> str:
+def without_quiet_end(pcm16: np.ndarray, keep: float = 0.3) -> np.ndarray:
+    """Without most of the silence that ended the stretch: less to work through."""
+    block = int(RATE * BLOCK_S)
+    n = len(pcm16) // block
+    if n < 2:
+        return pcm16
+    loud = np.abs(pcm16[: n * block].astype(np.int32)).reshape(n, block).max(axis=1)
+    last = np.flatnonzero(loud > max(200, loud.max() // 20))
+    return pcm16[: (last[-1] + 1) * block + int(keep * RATE)] if len(last) else pcm16
+
+
+def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
+    """What Whisper's English model hears, and how sure it is (0 to 1)."""
     wav = io.BytesIO()
     with wave.open(wav, "wb") as w:
         w.setnchannels(1)
@@ -171,7 +201,7 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> str:
         w.writeframes(pcm16.tobytes())
     boundary = uuid.uuid4().hex
     body = io.BytesIO()
-    for name, value in (("model", "whisper-1"), ("response_format", "json")):
+    for name, value in (("model", "whisper-1"), ("response_format", "verbose_json")):
         body.write(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.write(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
@@ -183,7 +213,10 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> str:
         WHISPER_URL, data=body.getvalue(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
     )
     with _no_proxy.open(req, timeout=timeout) as r:
-        return str(json.loads(r.read().decode("utf-8")).get("text", "")).strip()
+        heard = json.loads(r.read().decode("utf-8", errors="replace"))
+    sure = [float(w["probability"]) for s in heard.get("segments") or [] for w in s.get("words") or []]
+    text = " ".join(str(heard.get("text", "")).split())
+    return text, sum(sure) / len(sure) if sure else 0.0
 
 
 def control(op: str, **args) -> dict:
@@ -199,6 +232,16 @@ def control(op: str, **args) -> dict:
                 break
             data += chunk
     return json.loads(data.decode("utf-8") or "{}")
+
+
+def start(text: str) -> dict:
+    """Start a task. One that still runs is stopped: the user asked for something new."""
+    reply = control("run_task", text=text)
+    if "busy" in str(reply.get("error", "")):
+        log.info("the earlier task is stopped for this one")
+        control("stop")
+        reply = control("run_task", text=text)
+    return reply
 
 
 def foreground() -> int:
@@ -428,8 +471,9 @@ class NoSign:
 
 
 class Jarvis:
-    def __init__(self, send: bool = True, sign: Sign | NoSign | None = None):
+    def __init__(self, send: bool = True, sign: Sign | NoSign | None = None, telugu=None):
         self.send = send
+        self.telugu = telugu or jarvis_telugu.Recogniser()  # hears nothing until it is loaded
         self.sign = sign or NoSign()
         self.waiting_until = 0.0
         self.begun = ""  # a task cut off in the middle, waiting for its end
@@ -471,7 +515,7 @@ class Jarvis:
         if STOP.match(cmd):
             self.begun = ""
             return ("stop", "")
-        cmd = f"{self.begun} {cmd}".strip()
+        cmd = as_command(f"{self.begun} {cmd}".strip())
         self.begun = ""
         if UNFINISHED.search(cmd):
             self.begun = cmd
@@ -479,30 +523,74 @@ class Jarvis:
             return ("more", cmd)
         return ("task", cmd)
 
+    def decide_telugu(self, pcm16: np.ndarray, text: str, sure: float, now: float):
+        """The same for Telugu, with what the sign shows: (kind, task text,
+        shown), or None: not Telugu. `text` is what Whisper made of it."""
+        m = WAKE.match(text)
+        waiting = now < self.waiting_until
+        # Other people's talk is not even written down in Telugu.
+        if not (m or waiting or looped(text)):
+            return None
+        cmd = (m[1] if m else text).strip(" .,!?;:")
+        if sure >= SURE and ENGLISH.match(cmd) and not looped(text):
+            return None
+        heard = self.telugu.hear(pcm16)
+        rest = jarvis_telugu.after_name(heard)
+        if not (m or waiting or rest is not None):
+            return None
+        if rest == "" and len(cmd.split()) == 1:
+            cmd = ""  # only the name: Whisper made a word of the breath after it
+            self.waiting_until, self.begun = now + FOLLOW_S, ""
+            return ("wake", "", "")
+        body = jarvis_telugu.without_name(heard) if m or rest is not None else heard
+        going_on = waiting and not m and rest is None and jarvis_telugu.is_telugu(self.begun)
+        if not body:
+            return None
+        body = f"{self.begun} {body}" if going_on else body
+        english = jarvis_telugu.command(body, self.names)
+        # A name and then "open" is Telugu word order, whatever the rest sounded like.
+        if not (jarvis_telugu.is_telugu(body) or english and not ENGLISH.match(cmd)):
+            return None
+        self.begun, self.waiting_until = "", 0.0
+        if english == "stop":
+            return ("stop", "", "")
+        if english:
+            return ("task", english, english)
+        if jarvis_telugu.goes_on(body):
+            self.begun, self.waiting_until = body, now + FOLLOW_S
+            return ("more", body, body)
+        return ("task", jarvis_telugu.task(body, cmd, self.names), body)
+
     def hear(self, pcm16: np.ndarray, spoken_at: float | None = None) -> tuple[str, str] | None:
         """`spoken_at`: when the speech began (monotonic), so an answer begun
         inside the wait after "Jarvis" counts however long it took."""
         self.sign.show("thinking", "Understanding\u2026")
         try:
-            text = transcribe(pcm16)
+            text, sure = transcribe(pcm16)
         except Exception as exc:
             log.warning("speech server unreachable (%s)", type(exc).__name__)
             self.sign.show("error", "Speech recognition is not running")
             return None
-        if looped(text):
-            log.info("unclear speech, not used")
-            self.sign.show("missed", "I did not get that. Say it again")
-            return None
+        now = time.monotonic() if spoken_at is None else spoken_at
         text = self.names.right(text)
-        what = self.decide(text, time.monotonic() if spoken_at is None else spoken_at)
+        what = self.decide_telugu(pcm16, text, sure, now)
+        said = what[2] if what else ""
+        if what is None:
+            m = WAKE.match(text)
+            if looped(text) or m and HINT.match(m[1]):
+                log.info("unclear speech, not used")
+                self.sign.show("missed", "I did not get that. Say it again")
+                return None
+            what = self.decide(text, now)
         if what is None:
             if NOISE.match(text):
                 self.rest()
             else:
                 self.sign.show("missed", 'Start with "Jarvis"')
             return None  # not addressed to JARVIS: dropped, never logged
-        kind, cmd = what
-        log.info("heard: %s %s", kind, cmd)
+        kind, cmd = what = what[:2]
+        said = said or cmd
+        log.info("heard: %s %s", kind, said)
         if not self.send:
             return what
         if kind in ("wake", "more"):
@@ -528,7 +616,7 @@ class Jarvis:
             args = (direct or to_open, screen, cmd, self.request)
             threading.Thread(target=self.open_on_screen, args=args, daemon=True).start()
             return what
-        self.ask_app(kind, direct if direct and not screen else cmd, cmd)
+        self.ask_app(kind, direct if direct and not screen else cmd, said)
         return what
 
     def place_window(self, cmd: str) -> bool:
@@ -580,7 +668,7 @@ class Jarvis:
             return request == self.request
 
         try:
-            reply = control("run_task", text=f"open {app}")
+            reply = start(f"open {app}")
             if self.refused(reply) or not finished(reply, go_on):
                 return  # stopped, or the app said why it did not open
             there = wait_in_front(app, go_on)
@@ -600,7 +688,7 @@ class Jarvis:
             return request == self.request
 
         try:
-            reply = control("run_task", text=cmd)
+            reply = start(cmd)
             if self.refused(reply):
                 return
             if not finished(reply, go_on):
@@ -624,7 +712,7 @@ class Jarvis:
     def ask_app(self, kind: str, cmd: str, said: str) -> None:
         """Send `cmd`; the sign shows it as it was `said`."""
         try:
-            reply = control("stop") if kind == "stop" else control("run_task", text=cmd)
+            reply = control("stop") if kind == "stop" else start(cmd)
         except FileNotFoundError:
             log.warning("the app is not running (no control file)")
             self.sign.show("error", "JARVIS is not running: open it from the Start menu")
@@ -675,7 +763,7 @@ def run_wav(path: Path, jarvis: Jarvis) -> None:
     for i in range(0, len(x) - block + 1, block):
         stretch = cutter.feed(x[i : i + block])
         if stretch is not None:
-            pcm = to_16k(stretch, rate)
+            pcm = without_quiet_end(to_16k(stretch, rate))
             print(f"stretch {len(pcm) / RATE:.1f} s ->", jarvis.hear(pcm))
 
 
@@ -707,7 +795,7 @@ def listen(jarvis: Jarvis) -> None:
                         began = time.monotonic() - blocks.qsize() * BLOCK_S
                         jarvis.sign.show("hearing", "Listening\u2026")
                     if stretch is not None:
-                        jarvis.hear(to_16k(stretch, rate), began)
+                        jarvis.hear(without_quiet_end(to_16k(stretch, rate)), began)
                     elif was and not cutter.active:  # too short to be speech
                         jarvis.rest()
         except Exception as exc:
@@ -752,8 +840,10 @@ def main() -> int:
     if sys.stdout is not None:
         handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=handlers)
+    telugu = jarvis_telugu.Recogniser()
     if args.wav:
-        run_wav(args.wav, Jarvis(send=args.send))
+        telugu.load()
+        run_wav(args.wav, Jarvis(send=args.send, telugu=telugu))
         return 0
     guard = socket.socket()
     try:
@@ -765,9 +855,11 @@ def main() -> int:
         sign = Sign()
     except Exception as exc:  # no desktop or no Tk: still listen
         log.warning("no on-screen sign (%s)", type(exc).__name__)
-        listen(Jarvis())
+        threading.Thread(target=telugu.load, daemon=True).start()
+        listen(Jarvis(telugu=telugu))
         return 0
-    threading.Thread(target=listen, args=(Jarvis(sign=sign),), daemon=True).start()
+    threading.Thread(target=telugu.load, daemon=True).start()
+    threading.Thread(target=listen, args=(Jarvis(sign=sign, telugu=telugu),), daemon=True).start()
     sign.run()
     return 0
 

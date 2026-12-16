@@ -1,3 +1,19 @@
+# JARVIS for Windows
+
+A voice assistant that works your Windows PC, in English and Telugu. Say "Jarvis" and what you want:
+"open YouTube and search for tomato curry", "keep File Explorer on the right side", "బ్రౌజర్ ఓపెన్ చేయి".
+It is a personal Windows version of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar (MIT
+licence, see [LICENSE](LICENSE)); inside, files and folders keep Freefall's names.
+
+- The Windows app, its installer and how JARVIS listens: [clients/windows/README.md](clients/windows/README.md)
+- The listener (wake word, windows, Telugu): [clients/windows/jarvis](clients/windows/jarvis)
+
+Speech is understood on the PC itself. Screenshots and tasks go to the AI model you choose; everyday commands need none.
+
+---
+
+The rest of this page is Freefall's own.
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
