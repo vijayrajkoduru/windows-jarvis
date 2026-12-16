@@ -203,7 +203,12 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
         w.writeframes(pcm16.tobytes())
     boundary = uuid.uuid4().hex
     body = io.BytesIO()
-    for name, value in (("model", "whisper-1"), ("response_format", "verbose_json")):
+    # verbose_json for how sure it is; guessing the language as well would double the time.
+    for name, value in (
+        ("model", "whisper-1"),
+        ("response_format", "verbose_json"),
+        ("no_language_probabilities", "true"),
+    ):
         body.write(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.write(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
