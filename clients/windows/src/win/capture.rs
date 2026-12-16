@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -39,6 +41,15 @@ use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// Buffers in each frame pool. Windows fills a free one at the next
+/// composition after a change; while all are full it holds the newest change
+/// back and delivers it as soon as one is freed (measured on Windows 11:
+/// 3 to 14 ms after the free, with nothing else changing).
+const BUFFERS: i32 = 2;
+/// How long to wait for a change Windows held back while the pool was full.
+/// It comes at the next composition; a screen that stopped changing sends
+/// nothing, and then the frame already taken is the current one.
+const HELD_FRAME_WAIT: Duration = Duration::from_millis(100);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
@@ -136,8 +147,8 @@ struct Stream {
 impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, BUFFERS, size)
+            .map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
@@ -148,9 +159,27 @@ impl Stream {
         })
     }
 
-    /// The newest frame: drain what Windows queued, keep the last, read it
-    /// back. Waits for the first frame; later, an unchanged screen reuses the
-    /// previous one.
+    /// Take every frame Windows queued and keep the newest; the older ones
+    /// are closed, which frees their buffers. Also whether the pool was full.
+    fn drain(&self) -> (Option<Direct3D11CaptureFrame>, bool) {
+        let mut newest = None;
+        let mut taken = 0;
+        while let Ok(f) = self.pool.TryGetNextFrame() {
+            taken += 1;
+            if let Some(old) = newest.replace(f) {
+                let _ = old.Close();
+            }
+        }
+        (newest, taken >= BUFFERS)
+    }
+
+    /// The current frame: the newest Windows queued, read back. Waits for
+    /// the first frame; later, an unchanged screen reuses the previous one.
+    ///
+    /// A full pool means a later change may be held back, and the newest
+    /// queued frame is then out of date (the brain would plan on a screen
+    /// that is gone). Draining freed a buffer, so the held change arrives at
+    /// the next composition: wait briefly for it.
     fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
         let deadline = Instant::now()
             + if self.last.is_none() {
@@ -159,10 +188,20 @@ impl Stream {
                 Duration::ZERO
             };
         loop {
-            let mut newest = None;
-            while let Ok(f) = self.pool.TryGetNextFrame() {
-                if let Some(old) = newest.replace(f) {
-                    let _ = old.Close();
+            let (mut newest, full) = self.drain();
+            if full {
+                let until = Instant::now() + HELD_FRAME_WAIT;
+                loop {
+                    if let (Some(f), _) = self.drain() {
+                        if let Some(old) = newest.replace(f) {
+                            let _ = old.Close();
+                        }
+                        break;
+                    }
+                    if Instant::now() >= until {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
                 }
             }
             if let Some(f) = newest {
@@ -182,7 +221,7 @@ impl Stream {
                     if content.Width != self.size.Width || content.Height != self.size.Height {
                         // The window or monitor changed size: new buffers for the next frames.
                         self.pool
-                            .Recreate(&d3d.winrt, FORMAT, 2, content)
+                            .Recreate(&d3d.winrt, FORMAT, BUFFERS, content)
                             .map_err(err("recreate"))?;
                         self.size = content;
                     }
@@ -434,5 +473,163 @@ impl Capture for WinCapture {
             .collect();
         let img = frame::composite(plan.region, &layers);
         self.encode(img, Some(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Against the real Windows.Graphics.Capture, with a window of the test's
+    //! own: on screen (Windows does not compose a window wholly off it) but
+    //! under every other window and never active. No keyboard or mouse input.
+
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT, UpdateWindow,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, HWND_BOTTOM, MSG, PM_REMOVE,
+        PeekMessageW, RegisterClassW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, TranslateMessage, WM_PAINT,
+        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    /// GDI colors, 0x00BBGGRR.
+    const RED: u32 = 0x0000ff;
+    const GREEN: u32 = 0x00ff00;
+    const BLUE: u32 = 0xff0000;
+    const YELLOW: u32 = 0x00ffff;
+
+    static COLOR: AtomicU32 = AtomicU32::new(RED);
+
+    extern "system" fn paint_color(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // SAFETY: the window's own WM_PAINT, on its thread.
+        unsafe {
+            if msg != WM_PAINT {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let brush = CreateSolidBrush(COLORREF(COLOR.load(Ordering::SeqCst)));
+            FillRect(dc, &rc, brush);
+            let _ = DeleteObject(brush.into());
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+    }
+
+    struct ColorWindow(HWND);
+
+    impl ColorWindow {
+        fn new() -> ColorWindow {
+            // SAFETY: a class and a window of this test, used on this thread.
+            unsafe {
+                let module = GetModuleHandleW(None).unwrap();
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(paint_color),
+                    hInstance: module.into(),
+                    lpszClassName: w!("freefall-capture-test"),
+                    ..Default::default()
+                };
+                RegisterClassW(&class);
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    w!("freefall-capture-test"),
+                    w!("freefall capture test"),
+                    WS_POPUP,
+                    40,
+                    40,
+                    160,
+                    120,
+                    None,
+                    None,
+                    Some(module.into()),
+                    None,
+                )
+                .unwrap();
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_BOTTOM),
+                    40,
+                    40,
+                    160,
+                    120,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                ColorWindow(hwnd)
+            }
+        }
+
+        /// Repaint in `color`, then let Windows compose it.
+        fn paint(&self, color: u32) {
+            COLOR.store(color, Ordering::SeqCst);
+            // SAFETY: this test's window, on its thread.
+            unsafe {
+                let _ = InvalidateRect(Some(self.0), None, false);
+                let _ = UpdateWindow(self.0);
+            }
+            let end = Instant::now() + Duration::from_millis(150);
+            while Instant::now() < end {
+                let mut m = MSG::default();
+                // SAFETY: this thread's message queue.
+                while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe {
+                        let _ = TranslateMessage(&m);
+                        DispatchMessageW(&m);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for ColorWindow {
+        fn drop(&mut self) {
+            // SAFETY: this test's window.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    /// The GDI color at the center of a frame.
+    fn center(img: &Bgra) -> u32 {
+        let i = ((img.height / 2 * img.width + img.width / 2) * 4) as usize;
+        let [b, g, r] = [img.data[i], img.data[i + 1], img.data[i + 2]];
+        (b as u32) << 16 | (g as u32) << 8 | r as u32
+    }
+
+    #[test]
+    fn a_change_held_back_by_a_full_pool_is_the_frame_returned() {
+        if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
+            eprintln!(
+                "skipped: set FREEFALL_WINDOWS_E2E=1 on a Windows desktop (a small window opens under the others)"
+            );
+            return;
+        }
+        super::super::init().unwrap();
+        let window = ColorWindow::new();
+        window.paint(RED);
+        let d3d = D3d::new().unwrap();
+        // SAFETY: this test's own top-level window.
+        let item = unsafe { WinCapture::interop().unwrap().CreateForWindow(window.0) }.unwrap();
+        let mut stream = Stream::open(&d3d, item).unwrap();
+        assert_eq!(center(stream.latest(&d3d).unwrap()), RED);
+
+        // Two changes fill both buffers; Windows holds the third back. Before
+        // the wait for it, the client sent BLUE: a screen that was gone.
+        for color in [GREEN, BLUE, YELLOW] {
+            window.paint(color);
+        }
+        assert_eq!(center(stream.latest(&d3d).unwrap()), YELLOW);
+
+        // Nothing changed since: the same frame, and no wait for a new one.
+        let start = Instant::now();
+        assert_eq!(center(stream.latest(&d3d).unwrap()), YELLOW);
+        assert!(start.elapsed() < HELD_FRAME_WAIT, "{:?}", start.elapsed());
     }
 }
