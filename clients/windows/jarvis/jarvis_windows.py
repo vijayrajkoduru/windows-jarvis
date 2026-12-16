@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 
 _SIDE = r"(?:hand\s+)?(?:side|half|part|segment|corner)"
-_VERB = r"(?:keep|put|move|place|shift|snap|set|bring|give|push|send)"
+_VERB = r"(?:keep|put|move|place|shift|snap|set|bring|give|push|send|take|get)"
 _DISPLAY = r"(?:screen|monitor|display)"
 # The first screen is the main one, with the taskbar's clock.
 _SCREEN_1 = rf"(?:the\s+|my\s+)?(?:first|1st|main|laptop)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:1|one)"

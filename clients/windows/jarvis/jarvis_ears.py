@@ -70,6 +70,8 @@ WAKE = re.compile(
     r"(?:jarvis|jarvice|jarvas|jarves|jervis|javis|jarvi|jarvish|jarwis|jarbis|garvis|zarvis|charvis|jar[vwbmn]i?[sz]\w{0,2})\b[\s,.!?:;'\"-]*(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
+# Nearly the name ("Jair Visu", "Darviso"): the Telugu recogniser decides.
+PERHAPS = re.compile(r"^\W*(?:(?:hey|hi|hello|ok|okay)\W+)?(?:j|ch|z|dar|gar)\w+", re.IGNORECASE)
 STOP = re.compile(r"^\W*(?:stop|stop it|cancel|halt|that'?s enough)\W*$", re.IGNORECASE)
 # A task that stops here is not finished ("open Notepad and type"): wait for the rest.
 UNFINISHED = re.compile(
@@ -529,7 +531,7 @@ class Jarvis:
         m = WAKE.match(text)
         waiting = now < self.waiting_until
         # Other people's talk is not even written down in Telugu.
-        if not (m or waiting or looped(text)):
+        if not (m or waiting or looped(text) or PERHAPS.match(text)):
             return None
         cmd = (m[1] if m else text).strip(" .,!?;:")
         if sure >= SURE and ENGLISH.match(cmd) and not looped(text):

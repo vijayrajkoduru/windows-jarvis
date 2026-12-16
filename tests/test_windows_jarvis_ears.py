@@ -403,6 +403,7 @@ def test_a_broken_names_file_is_not_used(tmp_path):
 @pytest.mark.parametrize(
     "said, place",
     [
+        ("take the browser to left", "left"),
         ("move the browser to screen 1", "first"),
         ("keep this on the second screen", "second"),
         ("put it on the other screen", "screen"),
@@ -496,6 +497,12 @@ def test_a_telugu_command_is_done_and_shown_in_english(monkeypatch):
     _, sent, seen = hear(monkeypatch, "Jarvis, browser, open chain.", telugu=["బ్రౌజర్ ఓపెన్ చేయి"], sure=0.7)
     assert sent == [("run_task", "open browser")] and seen[-1] == ("sent", "On it: open browser")
     assert hear(monkeypatch, "Jarvis Appu.", telugu=["జార్విస్ ఆపు"], sure=0.6)[:2] == (["stopped"], [("stop", None)])
+
+
+def test_the_telugu_recogniser_hears_a_name_whisper_missed(monkeypatch):
+    side = "బౌజర్ రైట్ సైడ్లో ఓపెన్ చేయి"
+    assert hear(monkeypatch, "Jair Visu, browser.", telugu=["జార్వీస్ బ్రౌజర్ ఓపెన్ చేయి"], sure=0.5)[1]
+    assert hear(monkeypatch, "Japan is far.", telugu=[side], sure=0.5)[1] == []
 
 
 def test_other_telugu_goes_to_the_model_as_it_was_said(monkeypatch, names):
