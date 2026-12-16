@@ -43,7 +43,10 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 || !s.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
 }
 
 /// 64 lowercase hex digits: a nonce, a challenge or a proof.
@@ -166,7 +169,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ff-auth-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("brain-1.json");
-        std::fs::write(&path, format!(r#"{{"version": 1, "pid": 1, "key": "{}"}}"#, hex(&key()))).unwrap();
+        std::fs::write(
+            &path,
+            format!(r#"{{"version": 1, "pid": 1, "key": "{}"}}"#, hex(&key())),
+        )
+        .unwrap();
         assert_eq!(read_key(&path).unwrap(), key());
         std::fs::write(&path, r#"{"key": "zz"}"#).unwrap();
         assert!(read_key(&path).is_err());

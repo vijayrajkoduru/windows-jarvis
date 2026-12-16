@@ -5,7 +5,7 @@
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -82,6 +82,12 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// The brain's `error` events, in order: a headless client shows them,
+    /// and a request the brain refused (no key, dry-run only) ends at once.
+    pub errors: Vec<ErrorEvent>,
+    /// The line each command ran (`cmd_id` to line), so a run can show what
+    /// was planned and not only the command ids.
+    pub command_lines: HashMap<String, String>,
 }
 
 impl<T: Transport> Client<T> {
@@ -110,6 +116,8 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            errors: Vec::new(),
+            command_lines: HashMap::new(),
         }
     }
 
@@ -314,7 +322,10 @@ impl<T: Transport> Client<T> {
                 self.labels.push(l.label.clone());
             }
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Error(e) => {
+                self.log.push(format!("brain error {}: {}", e.code, e.message));
+                self.errors.push(e.clone());
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
@@ -393,6 +404,7 @@ impl<T: Transport> Client<T> {
     }
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
+        self.command_lines.insert(c.cmd_id.clone(), c.line.clone());
         let outcome = self.run(c);
         let at = self.now();
         match outcome {

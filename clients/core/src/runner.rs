@@ -203,15 +203,14 @@ pub fn run_with_output(
     // for error paths; this one reports what was released).
     let released = c.release_input();
     for r in &c.results {
-        output(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
+        output(result_row(r, c.command_lines.get(&r.cmd_id)));
     }
     for s in &c.said {
         output(format!("say: {s}"));
+    }
+    // A refusal is the run's own error (stderr); every other error is a line.
+    for e in c.errors.iter().filter(|e| !REFUSED.contains(&e.code.as_str())) {
+        output(format!("brain error {}: {}", e.code, e.message));
     }
     if c.stopped() {
         output("stopped: Esc pressed twice".into());
@@ -222,9 +221,40 @@ pub fn run_with_output(
     outcome
 }
 
+/// Brain error codes that mean the request never became a task (no API key
+/// for the model, a brain that only plans): waiting for it to finish would
+/// only run out the clock, so the run ends at once with the brain's words.
+const REFUSED: &[&str] = &["missing_key", "dry_run_only"];
+
+/// One command's line of output: its id, whether it ran, the line the brain
+/// sent, what dry-run planned for it, and why it failed.
+fn result_row(r: &crate::protocol::CommandResult, line: Option<&String>) -> String {
+    let mut row = format!("{} ok={}", r.cmd_id, r.ok);
+    if let Some(line) = line {
+        row.push(' ');
+        row.push_str(line);
+    }
+    let planned = r
+        .observed
+        .as_ref()
+        .and_then(|o| o.get("planned"))
+        .and_then(|p| p.as_array())
+        .map(|p| p.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; "));
+    if let Some(planned) = planned.filter(|p| !p.is_empty()) {
+        row.push_str(" -> ");
+        row.push_str(&planned);
+    }
+    if let Some(error) = &r.error {
+        row.push_str(" error: ");
+        row.push_str(error);
+    }
+    row
+}
+
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
-/// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
+/// brain refused the request, stopped the task (with its reason when the
+/// brain gave one) or `budget` ran out. Polls take the remaining budget, so a
 /// huge `--seconds` never overflows an `Instant`.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
@@ -232,6 +262,8 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    // Only errors that came after the request explain how it ended.
+    let earlier = c.errors.len();
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -245,12 +277,21 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
-                "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
-                _ => {}
+        match event {
+            Some(BrainEvent::Error(e)) if REFUSED.contains(&e.code.as_str()) => {
+                return Err(format!("the brain refused the request ({}): {}", e.code, e.message));
             }
+            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
+                "done" => return Ok(()),
+                "stopped" => {
+                    return Err(match c.errors[earlier..].last() {
+                        Some(e) => format!("task stopped ({}): {}", e.code, e.message),
+                        None => "task stopped".into(),
+                    });
+                }
+                _ => {}
+            },
+            _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -313,6 +354,123 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    /// A started client and its brain end, for `wait_for_task` tests.
+    fn started() -> (Client<crate::transport::MemTransport>, crate::transport::MemTransport) {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        (c, brain)
+    }
+
+    fn brain_error(brain: &mut crate::transport::MemTransport, id: u64, code: &str, message: &str) {
+        use crate::protocol::{encode, ev};
+        let data = serde_json::json!({"code": code, "message": message});
+        brain.send_text(encode(ev::ERROR, Some("s_1"), 1.0, id, &data)).unwrap();
+    }
+
+    fn task_state(brain: &mut crate::transport::MemTransport, id: u64, state: &str) {
+        use crate::protocol::{encode, ev};
+        let task = serde_json::json!({"task_id": 1, "state": state, "title": "test"});
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, id, &task))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_refused_request_ends_at_once_with_the_brains_words() {
+        for code in REFUSED {
+            let (mut c, mut brain) = started();
+            brain_error(
+                &mut brain,
+                2,
+                code,
+                "No key for Anthropic. Add it in Settings > Models, or set ANTHROPIC_API_KEY.",
+            );
+            // A budget the test would never wait out: the refusal ends it.
+            let outcome = wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO);
+            assert_eq!(
+                outcome,
+                Err(format!(
+                    "the brain refused the request ({code}): No key for Anthropic. Add it in Settings > Models, or set ANTHROPIC_API_KEY."
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn a_stopped_task_says_why_with_the_latest_error_since_the_request() {
+        let (mut c, mut brain) = started();
+        brain_error(&mut brain, 2, "audio", "No speech heard"); // before the request: not the reason
+        c.pump(Duration::from_millis(100)).unwrap();
+        task_state(&mut brain, 3, "stopped");
+        assert_eq!(
+            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO),
+            Err("task stopped".into())
+        );
+
+        let (mut c, mut brain) = started();
+        brain_error(&mut brain, 2, "instant", "a first problem");
+        brain_error(&mut brain, 3, "timeout", "Task exceeded its time limit");
+        task_state(&mut brain, 4, "stopped");
+        assert_eq!(
+            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO),
+            Err("task stopped (timeout): Task exceeded its time limit".into())
+        );
+        // A non-refusal error does not end the wait by itself.
+        let (mut c, mut brain) = started();
+        brain_error(&mut brain, 2, "audio_busy", "Still transcribing, try again");
+        task_state(&mut brain, 3, "done");
+        assert_eq!(
+            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn result_rows_show_the_line_the_plan_and_the_error() {
+        use crate::protocol::CommandResult;
+        use serde_json::json;
+
+        let planned = CommandResult {
+            cmd_id: "c1".into(),
+            ok: true,
+            at: 1.0,
+            error: None,
+            observed: Some(json!({"via": "dry-run", "planned": ["mouse_move 10,20", "mouse_down left"]})),
+        };
+        assert_eq!(
+            result_row(&planned, Some(&"click 10,20".to_string())),
+            "c1 ok=true click 10,20 -> mouse_move 10,20; mouse_down left"
+        );
+        let failed = CommandResult {
+            cmd_id: "c2".into(),
+            ok: false,
+            at: 1.0,
+            error: Some("no_frame_mapping".into()),
+            observed: None,
+        };
+        assert_eq!(
+            result_row(&failed, Some(&"type hello".to_string())),
+            "c2 ok=false type hello error: no_frame_mapping"
+        );
+        let noop = CommandResult {
+            cmd_id: "c3".into(),
+            ok: true,
+            at: 1.0,
+            error: None,
+            observed: Some(json!({"via": "noop"})),
+        };
+        assert_eq!(result_row(&noop, None), "c3 ok=true");
     }
 
     #[test]

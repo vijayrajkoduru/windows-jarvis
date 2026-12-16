@@ -78,9 +78,13 @@ impl WsTransport {
             auth::NONCE_HEADER,
             HeaderValue::from_str(&nonce).map_err(|e| e.to_string())?,
         );
-        let (ws, resp) =
-            tungstenite::client::client(request, stream).map_err(|e| format!("handshake failed: {e}"))?;
-        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let (ws, resp) = tungstenite::client::client(request, stream).map_err(|e| format!("handshake failed: {e}"))?;
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
         let proven = header(auth::PROOF_HEADER).is_some_and(|p| auth::brain_proof_ok(&key, &nonce, &p));
         if !proven {
             return Err(format!(
@@ -92,13 +96,20 @@ impl WsTransport {
         let challenge = header(auth::CHALLENGE_HEADER)
             .filter(|c| auth::valid_hex64(c))
             .ok_or("the brain sent no valid challenge")?;
-        Ok(WsTransport { ws, client_proof: Some(auth::client_proof(&key, &challenge)) })
+        Ok(WsTransport {
+            ws,
+            client_proof: Some(auth::client_proof(&key, &challenge)),
+        })
     }
 }
 
 impl Transport for WsTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
-        let text = match self.client_proof.as_deref().and_then(|p| auth::with_client_proof(&text, p)) {
+        let text = match self
+            .client_proof
+            .as_deref()
+            .and_then(|p| auth::with_client_proof(&text, p))
+        {
             Some(with_proof) => {
                 self.client_proof = None;
                 with_proof

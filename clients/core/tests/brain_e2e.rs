@@ -48,6 +48,12 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
+    brain_with("fake:demo")
+}
+
+/// The brain with another planner model. With no key in the environment, a
+/// model that needs one makes the brain refuse every request (missing_key).
+fn brain_with(provider: &str) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -59,9 +65,12 @@ fn brain() -> Option<FakeBrain> {
         .arg(root.join("clients/scripts/fake_brain.py"))
         .arg("--data-dir")
         .arg(&data)
+        .arg("--provider")
+        .arg(provider)
         .current_dir(&root)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("CLAUDE_API_KEY")
         .env_remove("GEMINI_API_KEY")
         .env_remove("OPENROUTER_API_KEY")
         .stdin(Stdio::piped())
@@ -139,7 +148,35 @@ fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
     // A typed click has no pointer. The brain stops this instant task before it can act.
     args.text = Some("click".into());
     args.seconds = 5;
-    assert_eq!(request(&args).unwrap_err(), "task stopped");
+    // The reason comes with it, from the brain's error before the stop.
+    let stopped = request(&args).unwrap_err();
+    assert!(stopped.starts_with("task stopped"), "{stopped}");
+}
+
+#[test]
+fn the_runner_ends_at_once_with_the_reason_when_the_brain_has_no_key() {
+    use freefall_client_core::runner::{parse_args, run};
+
+    // Before: the brain's missing_key error went only to the client's log and
+    // the run waited out --seconds, then said "timed out". Now it ends at once.
+    let Some(b) = brain_with("anthropic:claude-sonnet-4-5") else {
+        return;
+    };
+    // Not an instant command ("open notes" runs without a model): this needs the planner.
+    let request = "compare the prices on this page and tell me the cheapest";
+    let args: Vec<String> = ["--fake", "--brain", &b.url, "--text", request, "--seconds", "60"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let a = parse_args(&args).unwrap();
+    let start = Instant::now();
+    let err = run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap_err();
+    assert!(
+        err.starts_with("the brain refused the request (missing_key): No key for Anthropic."),
+        "{err}"
+    );
+    assert!(err.contains("ANTHROPIC_API_KEY"), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(15), "took {:?}", start.elapsed());
 }
 
 #[test]
