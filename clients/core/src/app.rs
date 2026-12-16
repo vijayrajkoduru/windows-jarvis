@@ -187,7 +187,7 @@ fn offline(requests: &Receiver<Request>, wait: Option<Duration>, notify: &mut im
             Request::Reconnect => return Offline::Reconnect,
             Request::Text(_) => notify(Note::Error {
                 code: "offline".into(),
-                message: "Freefall is not connected to its brain yet".into(),
+                message: "Not connected to the brain yet".into(),
             }),
             Request::Confirm { id, .. } => notify(Note::ConfirmClosed(id)),
             Request::Stop | Request::SpeakReplies(_) => {}
@@ -199,8 +199,11 @@ fn offline(requests: &Receiver<Request>, wait: Option<Duration>, notify: &mut im
 struct Serve {
     talking: bool,
     talk_since: Instant,
-    /// A request is on its way or a task runs: frames go each second.
+    /// A request is on its way or a task runs: frames go each second, and
+    /// Esc twice and takeover are watched.
     busy: bool,
+    /// A task began that this app did not ask for: send a frame now.
+    frame_due: bool,
     last_frame: Instant,
     idle_since: Instant,
     paused: bool,
@@ -215,6 +218,7 @@ impl Serve {
             talking: false,
             talk_since: now,
             busy: false,
+            frame_due: false,
             last_frame: now,
             idle_since: now,
             paused: false,
@@ -226,6 +230,7 @@ impl Serve {
     /// A fresh frame before the brain hears the request.
     fn wake<T: Transport>(&mut self, c: &mut Client<T>) -> Result<(), String> {
         self.paused = false;
+        self.frame_due = false;
         self.last_frame = Instant::now();
         c.capture_once().map(|_| ())
     }
@@ -319,7 +324,7 @@ impl Serve {
             let now = Instant::now();
             if self.busy || self.talking {
                 self.idle_since = now;
-                if self.busy && now.duration_since(self.last_frame) >= Duration::from_secs(1) {
+                if self.busy && (self.frame_due || now.duration_since(self.last_frame) >= Duration::from_secs(1)) {
                     self.wake(c)?;
                 }
             } else if !self.paused && now.duration_since(self.idle_since) >= hooks.idle_pause {
@@ -338,9 +343,12 @@ impl Serve {
     ) {
         match event {
             BrainEvent::Label(l) => {
-                if matches!(l.label.as_str(), "Paused" | "Listening") {
-                    self.busy = false; // the task ended
-                }
+                let working = !matches!(l.label.as_str(), "Paused" | "Listening");
+                // A task can come from elsewhere on this computer (the wake
+                // word, an agent over MCP): it too needs a fresh frame, and
+                // Esc twice must stop it.
+                self.frame_due |= working && !self.busy;
+                self.busy = working;
                 notify(Note::Label {
                     label: l.label.clone(),
                     detail: l.detail.clone(),

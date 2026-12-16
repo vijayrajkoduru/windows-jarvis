@@ -303,6 +303,45 @@ fn esc_twice_with_nothing_running_belongs_to_the_user() {
     assert_eq!(r.handles.len(), 2);
 }
 
+/// The wake word and agents start tasks at the brain, not in the app.
+#[test]
+fn a_task_from_elsewhere_gets_a_fresh_frame_and_esc_twice_stops_it() {
+    let r = run(0, Duration::from_millis(50), |s| {
+        let mut b = s.brain();
+        std::thread::sleep(Duration::from_millis(400)); // idle: the capture is paused
+        b.say(
+            "task.updated",
+            json!({"task_id": "1", "title": "open notes", "state": "active"}),
+        );
+        b.say("computer.label.updated", json!({"label": "Thinking"}));
+        // The frame at the start, then one well before the second is up.
+        let asked = Instant::now();
+        for _ in 0..2 {
+            b.expect("media.frame.meta");
+        }
+        assert!(asked.elapsed() < Duration::from_millis(900), "{:?}", asked.elapsed());
+        s.esc_twice();
+        assert_eq!(b.expect("computer.input.nack")["scope"], json!("escape"));
+        s.wait("stopped", |n| *n == Note::Stopped);
+        let mut b = s.brain();
+        // Over again: the keys are the user's own.
+        b.say("computer.label.updated", json!({"label": "Thinking"}));
+        b.say("computer.label.updated", json!({"label": "Listening"}));
+        s.wait(
+            "over",
+            |n| matches!(n, Note::Label { label, .. } if label == "Listening"),
+        );
+        s.esc_twice();
+        for text in ["one", "two"] {
+            b.say("say", json!({ "text": text }));
+            s.wait(text, |n| *n == Note::Say(text.into()));
+        }
+        s.quit();
+    });
+    assert_eq!(r.notes.iter().filter(|n| **n == Note::Stopped).count(), 1);
+    assert_eq!(r.handles.len(), 2);
+}
+
 #[test]
 fn a_brain_that_goes_away_is_tried_again_then_waits_for_the_user() {
     let r = run(6, LONG, |s| {

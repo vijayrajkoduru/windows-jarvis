@@ -51,6 +51,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
+OLD_FRAME_S = 3.0  # a task that starts on an older frame first waits briefly for a new one
 MAX_MEMORY_CHARS = 2000
 
 
@@ -988,6 +989,13 @@ class Session:
             if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
+            return
+        # A request that did not come from the app (the control channel) finds
+        # the last frame from whenever the app was last busy. The app sends one
+        # when it sees the task start; an app that does not is not waited for long.
+        newest = self.ring.newest()
+        if not self.local and newest is not None and self.clock.now() - newest.t > OLD_FRAME_S:
+            await self.ring.wait_for(lambda f: f.t > newest.t, 2)
 
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.

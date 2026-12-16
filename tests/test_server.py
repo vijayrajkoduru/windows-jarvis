@@ -133,6 +133,26 @@ def test_nack_stops_pending_and_requires_fresh_frame():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_task_on_an_old_frame_first_waits_briefly_for_a_new_one(answers):
+    """The wake word and agents start tasks while the app is idle: its last
+    frame can be minutes old."""
+
+    async def run():
+        async with client() as (ws, s):
+            s.clock.t0_mono -= 60  # a minute later
+            task = asyncio.create_task(s.call("run_task", text="test"))
+            await until(ws, "computer.label.updated", label="Thinking")
+            if answers:
+                await ws.send(frame(18))
+            # An app that sends none is not waited for long.
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["seq"] == (18 if answers else 17)
+            assert (await task)["task_id"]
+
+    asyncio.run(run())
+
+
 def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 
