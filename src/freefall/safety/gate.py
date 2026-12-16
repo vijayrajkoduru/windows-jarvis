@@ -76,6 +76,7 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from . import shell_rules
 from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
@@ -476,6 +477,10 @@ TYPED_LINE_NOTE = " (the whole typed line)"
 # Control+M is a carriage return and Control+J a line feed in a terminal: both
 # run the line like Return.
 RETURN_CHORDS = [{"control", "m"}, {"control", "j"}]
+# Paste shortcuts: Cmd+V, Control+V, their plain-text and terminal forms
+# (Cmd/Control+Shift+V, Option+Cmd+Shift+V) and Shift+Insert.
+PASTE_CHORDS = [{"cmd", "v"}, {"control", "v"}, {"shift", "insert"}]
+PASTED_LINE_REASON = "runs a pasted line the gate cannot read"
 
 
 @dataclass
@@ -485,6 +490,10 @@ class TypedLine:
 
     text: str = ""
     overflow: bool = False
+    # Something was pasted into the line: its text never passed the deny
+    # rules (copy a command off a web page, paste it into a terminal, press
+    # Return), so a Return after it asks.
+    pasted: bool = False
 
 
 def line_after(text: str) -> str | None:
@@ -814,17 +823,28 @@ class SafetyGate:
         # The Windows check reads the raw text: normalize_for_deny drops
         # backslashes, which are path separators on Windows.
         joined = join_continuations(text)
+        normalized = normalize_for_deny(text)
         if (
-            DENY_TEXT.search(normalize_for_deny(text))
+            DENY_TEXT.search(normalized)
             or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
             or (self.platform == "windows" and windows_deny(text))
         ):
             return Verdict("deny", "dangerous shell text")
+        extra = shell_rules.deny_reason(text, normalized) or (
+            joined != text and shell_rules.deny_reason(joined, normalize_for_deny(joined))
+        )
+        if extra:
+            return Verdict("deny", f"dangerous shell text: {extra}")
         agent = starts_freefall_agent(text)
         if agent == "deny":
             return Verdict("deny", "starts another Freefall agent with its checks off")
         if agent == "confirm":
             return Verdict("confirm", "starts another Freefall agent")
+        ask = shell_rules.confirm_reason(text, normalized) or (
+            joined != text and shell_rules.confirm_reason(joined, normalize_for_deny(joined))
+        )
+        if ask:
+            return Verdict("confirm", f"shell command that {ask}")
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
@@ -1086,27 +1106,38 @@ class SafetyGate:
         """On a Return, the deny and agent rules on the whole line typed since
         the last one (with this line's own text, if it types the Return).
         Reads `typed_line` only, so calling it twice is the same."""
-        if not self.enters_line(cmd) or not (self.typed_line or self.typed_overflow):
+        if not self.enters_line(cmd) or not (self.typed_line or self.typed_overflow or self.line.pasted):
             return None
         typed = cmd.verb in TEXT_VERBS and not self.chords()
         line = self.typed_line + (cmd.args["text"] if typed else "")
         v = self.text_rules(line)
         if v is not None:
             return Verdict(v.action, v.reason + TYPED_LINE_NOTE)
+        if self.line.pasted:
+            return Verdict("confirm", PASTED_LINE_REASON)
         if self.typed_overflow:
             return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")
         return None
 
     def track_line(self, cmd: Command) -> None:
         """Update `typed_line` after a line that runs (command order)."""
+        keys = self.keys_down(cmd)
+        if keys and any(c <= keys for c in PASTE_CHORDS):
+            self.line.pasted = True
+            return
+        if cmd.verb in TEXT_VERBS and self.chords():
+            # `hold control`, `type "v"` pastes like Control+V.
+            held = self.held_keys()
+            if any(c <= held | {typed_key(ch)} for ch in cmd.args["text"] for c in PASTE_CHORDS):
+                self.line.pasted = True
         if cmd.verb in TEXT_VERBS and not self.chords():
             line = self.typed_line + cmd.args["text"]
             rest = line_after(line)
             if rest is not None:
-                line, self.typed_overflow = rest, False
+                line, self.typed_overflow, self.line.pasted = rest, False, False
         elif self.enters_line(cmd):
             if not self.typed_line.endswith("\\"):
-                self.typed_line, self.typed_overflow = "", False
+                self.typed_line, self.typed_overflow, self.line.pasted = "", False, False
                 return
             line = self.typed_line + "\n"  # a backslash continues the line
         elif cmd.verb == "press" and cmd.args["keys"] == ["delete"]:

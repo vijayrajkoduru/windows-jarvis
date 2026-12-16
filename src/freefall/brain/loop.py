@@ -1675,6 +1675,18 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif getattr(getattr(self.provider, "timing", None), "truncated", False) is True:
+                    # Cut off at the token limit: the unfinished last line may
+                    # be a shortened number or half the text, so it never runs.
+                    cut = parser.flush()
+                    if cut:
+                        raw = cut[-1].raw
+                        self.print(f"reply cut off at the token limit; not running: {raw}")
+                        self._log("stream_truncated", turn=turn, raw=raw)
+                        self.feedback.append(
+                            f"Your reply hit the output limit and was cut off; the unfinished last line "
+                            f"{raw!r} did not run. Write shorter replies: fewer lines per turn."
+                        )
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)

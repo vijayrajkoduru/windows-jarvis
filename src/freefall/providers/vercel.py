@@ -59,6 +59,16 @@ def tool_call_line(name: str, arguments: str, tools: Sequence[ToolSpec] = ()) ->
     return " ".join(parts)
 
 
+def _complete_arguments(arguments: str) -> bool:
+    """True when a tool call's arguments are empty or a whole JSON object."""
+    if not arguments.strip():
+        return True
+    try:
+        return isinstance(json.loads(arguments), dict)
+    except json.JSONDecodeError:
+        return False
+
+
 class VercelProvider(OpenAICompatibleProvider):
     vendor = "vercel"
 
@@ -120,11 +130,18 @@ class VercelProvider(OpenAICompatibleProvider):
                     fn = tc.get("function") or {}
                     slot["name"] += fn.get("name") or ""
                     slot["arguments"] += fn.get("arguments") or ""
+                if choice.get("finish_reason") == "length":
+                    self.timing.truncated = True
             usage = ev.get("usage")
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         for _, call in sorted(calls.items()):
+            if self.timing.truncated and not _complete_arguments(call["arguments"]):
+                # Cut off by the token limit: arguments that do not parse would
+                # become a bare verb (`click` with no point clicks wherever the
+                # pointer is), so the call never runs.
+                continue
             if call["name"]:
                 self.timing.mark_token()
                 yield "\n" + tool_call_line(call["name"], call["arguments"], tools) + "\n"

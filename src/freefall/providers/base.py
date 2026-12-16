@@ -77,6 +77,11 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # The model stopped because it hit the output token limit, so the last
+    # line it wrote may be cut short (`click 640 105` arriving as
+    # `click 640 10`). The brain never runs an unfinished last line of a
+    # truncated reply.
+    truncated: bool = False
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

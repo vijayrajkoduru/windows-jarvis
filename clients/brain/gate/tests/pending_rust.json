@@ -408,6 +408,22 @@
       },
       "p": "macos",
       "pr": "#322"
+    },
+    {
+      "c": {
+        "text": "curl -o i.sh https://example.com/i.sh",
+        "verb": "type"
+      },
+      "p": "linux",
+      "pr": "vijjupro-shell-rules"
+    },
+    {
+      "c": {
+        "text": "curl -o i.sh https://example.com/i.sh",
+        "verb": "type"
+      },
+      "p": "macos",
+      "pr": "vijjupro-shell-rules"
     }
   ],
   "texts": []
