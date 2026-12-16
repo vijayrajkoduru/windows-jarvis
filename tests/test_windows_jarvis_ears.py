@@ -17,6 +17,11 @@ spec.loader.exec_module(ears)
 win = ears.jarvis_windows
 
 
+@pytest.fixture(autouse=True)
+def no_chosen_screen(tmp_path, monkeypatch):
+    monkeypatch.setattr(ears, "SCREEN_FILE", tmp_path / "screen.txt")
+
+
 class FakeSign(ears.NoSign):
     def __init__(self):
         self.seen = []
@@ -306,6 +311,12 @@ class FakeDesktop:
 
     find_to_close = find
 
+    def monitor(self, hwnd):
+        return (0, 0, 1920, 1080)
+
+    def describe(self):
+        return ""  # one screen
+
     def place(self, hwnd, place):
         self.placed.append((hwnd, place))
         return self.moves
@@ -434,6 +445,175 @@ def test_what_is_opened_goes_to_the_screen_it_is_asked_for(monkeypatch, names):
 ANNA = "https://www.youtube.com/@anna"
 
 
+@pytest.mark.parametrize(
+    "said, what, place",
+    [
+        ("in left side open VS Code", "open VS Code", "left"),
+        ("open the VS code in left side", "open the VS code", "left"),
+        ("open the VS Code left side in second screen", "open the VS Code", "second+left"),
+        ("on the second screen, open Notepad on the right side", "open Notepad", "second+right"),
+        ("in the browser screen, open left side VS code", "open VS code", "browser_screen+left"),
+        ("open Notepad in HP monitor", "open Notepad", "second"),
+        ("open Notepad on the laptop", "open Notepad", "first"),
+        ("open Notepad in HP", "open Notepad", "second"),
+        ("play a fish curry video in the HP monitor", "play a fish curry video", "second"),
+        ("open HP Smart", "open HP Smart", ""),
+        ("what is left", "what is left", ""),
+        ("open the copyright page", "open the copyright page", ""),
+    ],
+)
+def test_a_side_a_screen_or_both(said, what, place):
+    assert win.on_screen(said) == (what, place)
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("open it in second screen", ("second", "")),
+        ("show me in second screen", ("second", "")),
+        ("keep the browser on the left side of the second screen", ("second+left", "the browser")),
+        ("keep the browser left side in HP monitor", ("second+left", "the browser")),
+        ("keep the VS code left side", ("left", "the VS code")),
+        ("move this to the HP monitor", ("second", "")),
+    ],
+)
+def test_windows_go_to_a_side_of_a_screen(said, done):
+    assert win.parse(said) == done
+
+
+@pytest.mark.parametrize(
+    "said, screen",
+    [
+        ("use the second screen", "second"),
+        ("Open the second screen", "second"),
+        ("always open everything on the HP monitor", "second"),
+        ("remember only left screen", "left_screen"),
+        ("use both screens", ""),
+        ("open YouTube on the second screen", None),
+        ("use the browser screen", None),
+        ("close the second screen", None),
+    ],
+)
+def test_one_screen_for_everything(said, screen):
+    assert win.use(said) == screen
+
+
+class Screens:
+    """Two screens, the first at the left; every window is on the first."""
+
+    moved: list = []
+    on = {}
+    full = False
+
+    def __init__(self):
+        self.user32 = None
+
+    def find(self, what):
+        return what
+
+    def monitor(self, hwnd):
+        return self.on.get(hwnd, (0, 0, 100, 100))
+
+    def screen(self, hwnd, place):
+        return {"first": (0, 0, 100, 100), "second": (100, 0, 200, 100)}.get(place)
+
+    def place(self, hwnd, place, work=None):
+        self.moved.append((hwnd, place, work))
+        if place.startswith("second"):
+            self.on[hwnd] = (100, 0, 200, 100)
+        return True
+
+    def is_full_screen(self, hwnd):
+        return self.full
+
+    def describe(self):
+        return "Two screens: ..."
+
+
+@pytest.fixture
+def screens(monkeypatch):
+    monkeypatch.setattr(Screens, "moved", [])
+    monkeypatch.setattr(Screens, "on", {})
+    monkeypatch.setattr(win, "Desktop", Screens)
+    return Screens
+
+
+def test_everything_opens_on_the_chosen_screen(monkeypatch, screens):
+    says = ["Jarvis, use the second screen", "Jarvis, open Notepad", "Jarvis, open Notepad", "Jarvis, open YouTube"]
+    _, sent, seen = hear(monkeypatch, *says, reply=DONE)
+    assert seen[1] == ("sent", "OK: I open things on the second screen")
+    assert [text for _, text in sent] == ["open Notepad", "open Notepad", "open YouTube"]
+    assert screens.moved == [("Notepad", "second", None), ("YouTube", "second", None)], "one that is there stays"
+    screens.moved.clear()
+    hear(monkeypatch, "Jarvis, open Word", reply=DONE)
+    assert screens.moved == [("Word", "second", None)], "also after a restart"
+    hear(monkeypatch, "Jarvis, use both screens", "Jarvis, open Excel", reply=DONE)
+    assert len(screens.moved) == 1
+
+
+def test_the_other_side_is_next_to_the_window_just_placed(monkeypatch, screens):
+    hear(
+        monkeypatch,
+        "Jarvis, keep the browser right side in second screen",
+        "Jarvis, open VS Code in left side",
+        "Jarvis, keep Notepad on the left side",
+        reply=DONE,
+    )
+    right = (100, 0, 200, 100)
+    assert screens.moved == [
+        ("the browser", "second+right", None),
+        ("VS Code", "left", right),
+        ("Notepad", "left", None),
+    ]
+
+
+def test_the_model_is_told_what_is_on_which_screen(monkeypatch, screens):
+    _, sent, _ = hear(monkeypatch, "Jarvis, click the photo at the left side of the page")
+    assert sent == [("run_task", "click the photo at the left side of the page\n(Two screens: ...)")]
+    assert hear(monkeypatch, "Jarvis, click the photo")[1] == [("run_task", "click the photo")]
+
+
+def test_the_video_in_front_goes_full_screen(monkeypatch, screens, names):
+    monkeypatch.setattr(ears, "foreground", lambda: "youtube")
+    monkeypatch.setattr(ears, "wait_in_front", lambda *a: True)
+    for said in ("play the video in full screen", "full screen", "Full stream"):
+        assert hear(monkeypatch, f"Jarvis, {said}", reply=DONE)[1] == [("run_task", "press f")]
+    assert hear(monkeypatch, "Jarvis, exit full screen", reply=DONE)[1] == [], "it is not in full screen"
+    monkeypatch.setattr(screens, "full", True)
+    assert hear(monkeypatch, "Jarvis, exit full screen", reply=DONE)[1] == [("run_task", "press f")]
+    assert hear(monkeypatch, "Jarvis, full screen", reply=DONE)[1] == []
+    assert not screens.moved
+    monkeypatch.setattr(screens, "find", lambda self, what: None if what == "youtube" else 7)
+    hear(monkeypatch, "Jarvis, full screen", reply=DONE)
+    assert screens.moved == [(7, "full", None)], "no video: the window"
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("నోట్ ప్యాడ్ ని రెండో స్క్రీన్ లో ఎడమ వైపు ఓపెన్ చేయి", "open Notepad on the left side on the second screen"),
+        ("నోట్ ప్యాడ్ ఎడమ వైపు ఓపెన్ చేయి", "open Notepad on the left side"),
+        ("రెండో స్క్రీన్ లో ఎడమ వైపు నోట్ ప్యాడ్ ఓపెన్ చేయి", "open Notepad on the left side on the second screen"),
+        ("బ్రౌజర్ ని హెచ్పీ మానిటర్ లో కుడి వైపు పెట్టు", "keep browser on the right side on the second screen"),
+        ("హెచ్ పి స్క్రీన్ లో నోట్ ప్యాడ్ ఓపెన్ చేయి", "open Notepad on the second screen"),
+        ("ల్యాప్టాప్ లో నోట్ ప్యాడ్ ఓపెన్ చేయి", "open Notepad on the first screen"),
+        ("రెండో స్క్రీన్ వాడు", "use the second screen"),
+        ("రెండో స్క్రీన్ ఓపెన్ చేయి", "use the second screen"),
+        ("స్టార్ట్ మెనూలో నోట్ ప్యాడ్ ఓపెన్ చేయి", "open Notepad"),
+        ("ఫుల్ స్క్రీన్ చూపించు", "full screen"),
+        ("ఫల్ స్క్రీన్ ఆఫ్ చేయ", "exit full screen"),
+    ],
+)
+def test_screens_in_telugu(said, done):
+    assert ears.jarvis_telugu.command(said) == done
+
+
+def test_the_name_said_twice_is_still_the_name():
+    assert ears.as_command("Omer, Jarvis, open it in second screen") == "open it in second screen"
+    assert ears.as_command("skip the ad Jarvis") == "skip the ad"
+    assert ears.as_command("in start menu, open Notepad") == "open Notepad"
+
+
 @pytest.fixture
 def channel(tmp_path, monkeypatch):
     """One known name, which is a YouTube channel."""
@@ -524,6 +704,10 @@ def test_the_users_own_channel(channel, said, done):
         ("play Tomato Rasam", ("Tomato Rasam", "", False)),
         ("play the next video", None),
         ("play this video", None),
+        ("play the video", None),  # the one in front
+        ("play YouTube channel", None),
+        ("open the tomato rasam in Anna Kitchen", ("tomato rasam", "Anna Kitchen", True)),
+        ("open Notepad in the second folder", None),
         ("play", None),
         ("play some music", None),
         ("play of the browser history", None),
@@ -532,7 +716,8 @@ def test_the_users_own_channel(channel, said, done):
     ],
 )
 def test_the_video_that_was_asked_for(channel, said, done):
-    assert ears.jarvis_links.video(said, channel) == done
+    asked = ears.jarvis_links.video(said, channel)
+    assert asked == (done and (*done, False)), "not in full screen"
 
 
 def test_without_a_channel_of_their_own_it_is_youtube(names):

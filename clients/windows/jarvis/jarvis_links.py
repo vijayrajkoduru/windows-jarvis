@@ -56,6 +56,20 @@ _VIDEO = re.compile(r"\bvideos?\b", re.IGNORECASE)
 _NEAR = re.compile(r"\bnear(?=\s+(?:a\s+)?videos?$)", re.IGNORECASE)  # "play" at times
 # "Open a tab and go to My Channel and play a video from that channel".
 _THAT_CHANNEL = re.compile(r"\b(?:that|this|the\s+same)\s+channel\b|\ba\s+(?:new\s+)?tab\b", re.IGNORECASE)
+_IN_FULL = re.compile(r"[\s,]+(?:(?:in|on)\s+)?(?:the\s+)?full\s*(?:screen|stream)$", re.IGNORECASE)
+_THE_VIDEO = re.compile(r"\bplay\s+(?:the|this|that)\s+video$", re.IGNORECASE)
+_OPEN_IN = re.compile(r"^(?:open|show(?:\s+me)?)\s+(.{4,60}?)[\s,]+(?:in|from|on)\s+(.+)$", re.IGNORECASE)
+_PLAY_CHANNEL = re.compile(r"^play\s+(?=(?:(?:my|the)\s+)?(?:you\s?tube\s+)?channel$)", re.IGNORECASE)
+# The video in front over the whole screen, and back. Other "full screen"s are about the window.
+_FULL_ON = re.compile(
+    r"^(?:(?:please|play|show|make|put|keep|open|go|see)\s+)*(?:(?:me|the|this|that|it|video|to|in|on)\s+)*full\s*(?:screen|stream)$",
+    re.IGNORECASE,
+)
+_FULL_OFF = re.compile(
+    r"^(?:exit|close|stop|leave|end|cancel|remove|off|no)\s+(?:(?:from|the|this|video)\s+)*full\s*(?:screen|stream)$"
+    r"|^(?:(?:the|this|video)\s+)*full\s*(?:screen|stream)\s+(?:off|close|exit|stop|out)$",
+    re.IGNORECASE,
+)
 _NEWEST = re.compile(r"\b(?:latest|newest|recent|new)\b", re.IGNORECASE)
 _PLAY_GLUE = r"(?:me|a|an|any|some|one|the|my|your|from|in|on|of|at|with|by|and|then|please|near|channel|videos?)"
 _PLAY_EDGES = re.compile(rf"^(?:{_PLAY_GLUE}\b[\s,.]*)+|(?:[\s,.]*\b{_PLAY_GLUE})+$", re.IGNORECASE)
@@ -95,9 +109,12 @@ class Names:
             text = heard.sub(lambda _m, name=name: name, text)
         return text
 
-    def take(self, text: str) -> tuple[str, str]:
-        """The first known name in `text`, or "", and `text` without it."""
-        for name, heard, _ in self.known:
+    def take(self, text: str, pages: bool = False) -> tuple[str, str]:
+        """The first known name in `text`, or "", and `text` without it.
+        `pages`: not the names of apps."""
+        for name, heard, opens in self.known:
+            if pages and opens and "://" not in opens:
+                continue
             for rx in (re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE), heard):
                 if rx.search(text):
                     return name, rx.sub(" ", text)
@@ -125,6 +142,7 @@ class Play(NamedTuple):
     what: str  # its name as it was said; "" for any
     channel: str = ""  # one of the user's names, when it was said
     sure: bool = True  # False: maybe not a video ("play Fish Curry")
+    full: bool = False  # in full screen
 
 
 def video(cmd: str, names: Names) -> Play | None:
@@ -132,10 +150,17 @@ def video(cmd: str, names: Names) -> Play | None:
     Channel, play a video". None: no such request."""
     text = _CHEYI.sub("", _POLITE.sub("", cmd.strip().strip(" .,!?"))).strip(" .,!?")
     text = _NEAR.sub("play", text)
+    whole, text = text, _IN_FULL.sub("", text)
+    full = text != whole
+    # "Open the fish curry in My Channel".
+    inside = _OPEN_IN.match(text)
+    where = names.take(inside[2], pages=True)[0] if inside and not _PLAY.search(text) else ""
+    if where and names.videos_of(where):
+        text = f"play {inside[1]} in {inside[2]}"
     m = _PLAY.search(text)
-    if not m:
-        return None
-    channel, text = names.take(text)
+    if not m or _THE_VIDEO.search(text):
+        return None  # "play the video": the one on the page in front
+    channel, text = names.take(text, pages=True)
     if channel:
         text = _THAT_CHANNEL.sub(" ", text)
     m = _PLAY.search(text)
@@ -155,7 +180,14 @@ def video(cmd: str, names: Names) -> Play | None:
     what = " ".join(f"{earlier} {what}".split())
     if not what and not (channel or a_video):
         return None  # "play"
-    return Play(what, channel, bool(a_video or channel or tube or searched))
+    return Play(what, channel, bool(a_video or channel or tube or searched), full)
+
+
+def full_screen(cmd: str) -> bool | None:
+    """True for "full screen", "play the video in full screen"; False for
+    "exit full screen"; None: not about that."""
+    text = _POLITE.sub("", cmd.strip().strip(" .,!?"))
+    return True if _FULL_ON.match(text) else False if _FULL_OFF.match(text) else None
 
 
 def _trim(text: str, edges: re.Pattern) -> str:
@@ -177,7 +209,7 @@ def search(what: str) -> str:
 
 def opens(cmd: str, names: Names) -> str | None:
     """The `open ...` that does `cmd`, or None: not one of these."""
-    text = _POLITE.sub("", cmd.strip().strip(" .,!?"))
+    text = _PLAY_CHANNEL.sub("open ", _POLITE.sub("", cmd.strip().strip(" .,!?")))
     if not _START.match(text):
         # Only a name, or "YouTube channel": there is nothing else to do with it.
         text = _CHEYI.sub("", text)

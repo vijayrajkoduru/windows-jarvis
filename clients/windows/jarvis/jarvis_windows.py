@@ -20,7 +20,11 @@ _VERB = r"(?:keep|put|move|place|shift|snap|set|bring|give|push|send|take|get)"
 _DISPLAY = r"(?:screen|monitor|display)"
 # The first screen is the main one, with the taskbar's clock.
 _SCREEN_1 = rf"(?:the\s+|my\s+)?(?:first|1st|main|laptop)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:1|one)"
-_SCREEN_2 = rf"(?:the\s+|my\s+)?(?:second|2nd)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:2|two)"
+# The second one is also called by its maker: "the HP monitor".
+_SCREEN_2 = (
+    rf"(?:the\s+|my\s+)?(?:second|2nd|(?:hp|h\.?\s?p\.?|dell|lg|samsung|acer|benq|aoc|lenovo|external)(?:'s)?)\s+{_DISPLAY}"
+    rf"|{_DISPLAY}\s+(?:number\s+)?(?:2|two)"
+)
 # With two screens side by side: "the left screen", "right side screen".
 _SCREEN_LEFT, _SCREEN_RIGHT = (
     rf"(?:the\s+|my\s+)?{side}(?:[\s-]+hand)?(?:\s+side)?\s+{_DISPLAY}" for side in ("left", "right")
@@ -30,6 +34,7 @@ _SCREENS = (
     ("second", _SCREEN_2),
     ("left_screen", _SCREEN_LEFT),
     ("right_screen", _SCREEN_RIGHT),
+    ("browser_screen", rf"(?:the\s+|my\s+)?browser(?:'s)?\s+{_DISPLAY}"),  # the one the browser is on
 )
 _PLACES = (
     *_SCREENS,
@@ -47,17 +52,43 @@ _MOVE = re.compile(
 )
 # "open YouTube in screen 1": the screen, apart from what to open.
 _SCREEN = "|".join(f"(?P<{name}>{rx})" for name, rx in _SCREENS)
-_ON_SCREEN = re.compile(rf"[\s,]+(?:(?:to|on|in|at)\s+)?(?:{_SCREEN})[\s.]*$", re.IGNORECASE)
+_ON_SCREEN = re.compile(rf"(?:^|[\s,]+)(?:(?:to|on|in|at|of)\s+)?(?:{_SCREEN})[\s.]*$", re.IGNORECASE)
+# "in HP", "on the laptop": without "screen" only after such a word.
+_ON_IT = re.compile(
+    r"[\s,]+(?:to|on|in|at|of)\s+(?:the\s+|my\s+)?(?:(?P<first>laptop)|(?P<second>hp|h\.?\s?p\.?|monitor|tv))[\s.]*$",
+    re.IGNORECASE,
+)
+_HALF = rf"(?:the\s+|my\s+)?(?P<side>left|right)(?:[\s-]+hand)?\s+{_SIDE}"
+_ON_SIDE = re.compile(
+    rf"(?:^|[\s,]+)(?:(?:to|on|in|at)\s+)?{_HALF}[\s.]*$|[\s,]+(?:to|on|at)\s+the\s+(?P<bare>left|right)[\s.]*$",
+    re.IGNORECASE,
+)
+# The side first: "in left side open VS Code", "open left side VS Code".
+_SIDE_THEN = re.compile(
+    rf"^(?:(?P<verb>open|keep|put)\s+)?(?:(?:to|on|in|at)\s+)?{_HALF}[\s,.]+(?:and\s+)?(?P<what>\S.*)$", re.IGNORECASE
+)
 # The screen first: "on the right screen, open YouTube", "open right side screen, YouTube".
 _SCREEN_THEN = re.compile(
     rf"^(?P<open>open\s+)?(?:(?:to|on|in|at)\s+)?(?:{_SCREEN})[\s,.]+(?:and\s+)?(?P<what>\S.*)$",
     re.IGNORECASE,
 )
-_OPENS = re.compile(r"^(?:open|go\s+to|show|search)\b", re.IGNORECASE)
+_OPENS = re.compile(r"^(?:open|go\s+to|show|search|play|keep|put)\b", re.IGNORECASE)
+# Only a screen: from now on everything opens there.
+_USE = re.compile(
+    rf"^(?:please\s+)?(?:(?:always\s+|only\s+)*(?:use|select|choose|remember|work\s+(?:on|in)|switch\s+to|go\s+to|open)"
+    rf"(?:\s+(?:everything|all|only|always|it\s+all|things))*(?:\s+(?:on|in|to))?)\s+(?:only\s+)?(?:{_SCREEN})(?:\s+(?:only|always))*$",
+    re.IGNORECASE,
+)
+_USE_ANY = re.compile(
+    rf"^(?:please\s+)?use\s+(?:both|any|all)(?:\s+(?:the|my|of\s+the))?\s+{_DISPLAY}s?$", re.IGNORECASE
+)
+# "open it in the second screen", "show me in second screen": the window in front.
+_IT = re.compile(r"^(?:(?:open|show|keep|put|move|bring)\s+)?(?:me|it|this|that|this\s+window)?$", re.IGNORECASE)
+_KEEP = re.compile(rf"^(?:please\s+)?{_VERB}\s+(?P<what>.{{2,50}})$", re.IGNORECASE)
 _SIZE = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+)*"
     # Whisper writes "maxima is", "Max-Mace" for maximize.
-    r"(?:(?P<full>maximi[sz]e|max[\w-]{2,}|full\s*screen)|(?P<hide>minimi[sz]e))\s*(?P<what>.{0,50}?)(?:\s+please)?$",
+    r"(?:(?P<full>maximi[sz]e|max[\w-]{2,}|full\s*(?:screen|stream))|(?P<hide>minimi[sz]e))\s*(?P<what>.{0,50}?)(?:\s+please)?$",
     re.IGNORECASE,
 )
 _MAKE_FULL = re.compile(
@@ -86,7 +117,8 @@ _ALIASES = (
     (re.compile(r"\bexplore[r]?\b|\bfolders?\b|\bfile manager\b", re.I), ("explorer",)),
     (re.compile(r"\bbrowser\b|\binternet\b", re.I), _BROWSERS),
     (re.compile(r"\bedge\b", re.I), ("msedge",)),
-    (re.compile(r"\b(?:vs|v s|visual studio) code\b", re.I), ("code",)),
+    (re.compile(r"\bda\s?vinci\b", re.I), ("resolve",)),
+    (re.compile(r"\b(?:vs|v s|visual studio) co(?:de|re|rd)\b", re.I), ("code",)),
 )
 # How Whisper hears "keep" at times: meant only when a window is named after it.
 _MISHEARD = re.compile(r"^(?:hit|kept|keeps|kit|kipp?\w{0,2})\W+", re.IGNORECASE)
@@ -95,25 +127,52 @@ _AGAIN = re.compile(r"[.,;]\s*(?:keep|hit|put)\s+it$", re.IGNORECASE)  # "... ri
 _SHELL = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"}
 
 
+def _name(m: re.Match) -> str:
+    return next(name for name, _ in _SCREENS if m.groupdict().get(name))
+
+
 def on_screen(text: str) -> tuple[str, str]:
-    """`text` without the screen it names at its end or its start, and that
-    screen: first, second, left_screen, right_screen or ""."""
-    m = _ON_SCREEN.search(text)
-    if m:
-        return text[: m.start()], next(name for name, _ in _SCREENS if m[name])
-    m = _SCREEN_THEN.match(text)
-    if m and (m["open"] or _OPENS.match(m["what"])):
-        what = m["what"] if _OPENS.match(m["what"]) else f"open {m['what']}"
-        return what, next(name for name, _ in _SCREENS if m[name])
-    return text, ""
+    """`text` without the place it names at its end or its start, and that
+    place: a screen (first, second, left_screen, right_screen,
+    browser_screen), a side (left, right), both ("second+left"), or ""."""
+    text, screen, side = text.strip(" .,!?"), "", ""
+    for _ in range(3):
+        if not screen and (m := _ON_SCREEN.search(text) or _ON_IT.search(text)):
+            text, screen = text[: m.start()], _name(m)
+        elif not side and (m := _ON_SIDE.search(text)):
+            text, side = text[: m.start()], (m["side"] or m["bare"]).lower()
+        elif not screen and (m := _SCREEN_THEN.match(text)) and (m["open"] or _OPENS.match(m["what"])):
+            text = m["what"] if _OPENS.match(m["what"]) else f"open {m['what']}"
+            screen = _name(m)
+        elif not side and (m := _SIDE_THEN.match(text)) and (m["verb"] or _OPENS.match(m["what"])):
+            text = m["what"] if _OPENS.match(m["what"]) else f"{m['verb']} {m['what']}"
+            side = m["side"].lower()
+        else:
+            break
+    return text, "+".join(x for x in (screen, side) if x)
+
+
+def use(text: str) -> str | None:
+    """The screen to open everything on from now on ("use the second screen",
+    "open the HP monitor"); "" for any screen; None: no such request."""
+    text = text.strip().strip(" .,!?")
+    if _USE_ANY.match(text):
+        return ""
+    m = _USE.match(text)
+    return _name(m) if m and not m["browser_screen"] else None
 
 
 def parse(text: str) -> tuple[str, str] | None:
     """(place, what) for a window command: the place is left, right, other,
-    full, hide, screen, first, second, left_screen, right_screen or close; what is "" for the window in
-    front (never to close). None: not one."""
+    full, hide, screen, close, or one of `on_screen`; what is "" for the
+    window in front (never to close). None: not one."""
     text = _AGAIN.sub("", text.strip().strip(" .,!?"))
     text, misheard = _MISHEARD.subn("keep ", text)
+    rest, place = on_screen(text)
+    if place and not misheard and _IT.match(rest):
+        return place, ""
+    if "+" in place and (m := _KEEP.match(rest)):  # "keep the browser on the left side of the second screen"
+        return place, "" if _THIS.match(m["what"]) else m["what"]
     m = _CLOSE.match(text)
     if m:
         return None if _NOT_ONE_WINDOW.search(m["what"]) else ("close", m["what"])
@@ -231,6 +290,10 @@ class Desktop:
                 return None if page else h
         return None
 
+    def is_full_screen(self, hwnd: int) -> bool:
+        """A video or page over the whole screen: a browser drops its frame for it."""
+        return not self.user32.GetWindowLongW(ctypes.c_void_p(hwnd), -16) & 0xC00000  # WS_CAPTION
+
     def monitor(self, hwnd: int) -> tuple[int, int, int, int]:
         info = _MonitorInfo(size=ctypes.sizeof(_MonitorInfo))
         screen = self.user32.MonitorFromWindow(ctypes.c_void_p(hwnd), 2)
@@ -253,6 +316,9 @@ class Desktop:
         self.user32.EnumDisplayMonitors(None, None, each, None)
         if place == "screen":
             return next((s for s in screens if s != here), None)
+        if place == "browser_screen":
+            browser = self.find("browser")
+            return self.monitor(browser) if browser else here
         if place in ("left_screen", "right_screen"):
             screens.sort()
             return screens[0 if place == "left_screen" else -1] if len(screens) > 1 else None
@@ -267,9 +333,31 @@ class Desktop:
             self.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(r))
         return _box(r)
 
-    def place(self, hwnd: int, place: str) -> bool:
+    def describe(self) -> str:
+        """The screens and what is open on each, for the model: it sees one
+        screen at a time. Programs only, no titles."""
+        first, second = self.screen(0, "first"), self.screen(0, "second")
+        if not second:
+            return ""
+        at = "right" if second[0] > first[0] else "left"
+        there = []
+        for h in self.windows()[:10]:
+            if self.user32.IsIconic(ctypes.c_void_p(h)):
+                continue
+            work, (x, _, right, _) = self.monitor(h), self.seen(h)
+            middle = (work[0] + work[2]) // 2
+            half = ", right half" if x >= middle - 20 else ", left half" if right <= middle + 20 else ""
+            there.append(f"{self.names(h)[1]} on screen {1 if work == first else 2}{half}")
+        return (
+            f"The user has two screens. Screen 1 is the main one (the laptop). Screen 2 is the other monitor, at its {at}. "
+            f"Open windows, front first: {'; '.join(there) or 'none'}. The screenshot shows only the screen with the front "
+            'window: open "Name" shows the other one.'
+        )
+
+    def place(self, hwnd: int, place: str, work: tuple[int, int, int, int] | None = None) -> bool:
         """Put the window there; False when Windows did not allow it (a window
-        running as administrator) or there is no other screen."""
+        running as administrator) or there is no other screen. `work`: the
+        screen for a side, when it is not the window's own."""
         h, u = ctypes.c_void_p(hwnd), self.user32
         if place == "hide":
             u.ShowWindowAsync(h, 6)
@@ -279,12 +367,15 @@ class Desktop:
             # Still there: the app asks about unsaved work, so let it be seen.
             return self._until(lambda: not u.IsWindow(h) or not u.IsWindowVisible(h), 2.5)
         was = self.seen(hwnd)
-        to_screen = place in ("screen", "first", "second", "left_screen", "right_screen")
-        work = self.screen(hwnd, place) if to_screen else self.monitor(hwnd)
+        place, _, side = place.partition("+")
+        to_screen = place == "screen" or place in dict(_SCREENS)
+        work = self.screen(hwnd, place) if to_screen else work or self.monitor(hwnd)
         if work is None and place in ("left_screen", "right_screen"):  # one screen: its side
-            place, to_screen, work = place.removesuffix("_screen"), False, self.monitor(hwnd)
+            place, to_screen, work = side or place.removesuffix("_screen"), False, self.monitor(hwnd)
         if work is None:
             return False
+        if side:
+            place, to_screen = side, False
         if u.IsIconic(h) or (u.IsZoomed(h) and place != "full"):
             u.ShowWindowAsync(h, 9)
             self._until(lambda: not u.IsIconic(h) and not u.IsZoomed(h))
@@ -298,6 +389,8 @@ class Desktop:
                 w, t = (right - x) * 3 // 4, (bottom - y) * 3 // 4
                 u.SetWindowPos(h, None, x + w // 6, y + t // 6, w, t, 0x4 | 0x10 | 0x4000)
                 self._until(lambda: self.monitor(hwnd) == work)
+                if not u.GetWindowLongW(h, -16) & 0x10000:  # WS_MAXIMIZEBOX: a dialog keeps its size
+                    return self.monitor(hwnd) == work
             u.ShowWindowAsync(h, 3)
             return self._until(lambda: bool(u.IsZoomed(h)) and self.monitor(hwnd) == work)
         return self._fit(hwnd, slot(place, work, was), work)

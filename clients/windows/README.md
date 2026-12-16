@@ -144,8 +144,11 @@ in the menu bar. It has no console window.
   not open goes to the model. Closing asks the app as its X does, so unsaved
   work still brings up the app's own question. "open YouTube and search for X",
   "search for X on Google" and "go to YouTube" open by their address
-  (`jarvis/jarvis_links.py`), "in screen 1" or "on the second screen" after it
-  puts the window there, and `%LOCALAPPDATA%\JARVIS\names.json` holds names of
+  (`jarvis/jarvis_links.py`), "in screen 1", "on the second screen", "in the HP
+  monitor", "left side" or "left side in the second screen" after it puts the
+  window there ("open VS Code in left side" goes next to the window just put on
+  the right side), "use the second screen" opens everything there from then on
+  ("use both screens" ends that), and `%LOCALAPPDATA%\JARVIS\names.json` holds names of
   your own as the recogniser writes them, with the page or app each one opens.
   "play the fish curry video", "open My Channel and play a video" open the
   video itself (`jarvis/jarvis_videos.py`): its name goes to YouTube's search or

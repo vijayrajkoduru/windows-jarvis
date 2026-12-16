@@ -71,7 +71,7 @@ class Recogniser:
 def tidy(text: str) -> str:
     """The recogniser sometimes writes a vowel sign twice ("చేిి")."""
     text = unicodedata.normalize("NFC", text).replace("\u200c", "").replace("\u200d", "")
-    return " ".join(re.sub(r"([\u0c3e-\u0c4d])[\u0c3e-\u0c4d]+", r"\1", text).split())
+    return " ".join(re.sub(r"([\u0c02\u0c3e-\u0c4d])[\u0c3e-\u0c4d]+", r"\1", text).split())
 
 
 # జార్విస్, and how it is written at times: జార్వీస్, జార్వస్, జార్మిస్, జార్నీస్, జార్స్.
@@ -79,7 +79,7 @@ _NAME = re.compile(
     r"^(?:(?:హే|హేయ్|హాయ్|హలో|ఓకే|ఓ)\s+)?(?:జా?|చా|గా)ర్(?:[వమనబ][ిీ](?:స్|సు|జ్|ష్)|(?:[వమనబ][ిీ]?(?:స్|స)?|స్)(?=\s|$))\s*"
 )
 # What is left of the name when its start was not heard.
-_PIECE = re.compile(r"^(?:[జచసగ][^\s]{0,3}స్|జా?వ[ిీ]|విస్|వి(?!\s+ఎస్)|స్|మ్)\s+")
+_PIECE = re.compile(r"^(?:[జచసగ][^\s]{0,3}స్|జ్?యా?విస్|[జా]{0,2}వ[ిీ](?!\s+ఎస్)|విస్|స్|మ్)\s+")
 
 
 def after_name(text: str) -> str | None:
@@ -132,7 +132,7 @@ def loose(text: str) -> str:
 
 # English names as they are said, in Telugu letters. Anything else: the model.
 _NAMES = {
-    "browser": "బ్రౌజర్ బ్రౌసర్ బౌజర్",
+    "browser": "బ్రౌజర్ బ్రౌసర్ బౌజర్ బలజర్",
     "YouTube": "యూట్యూబ్",
     "WhatsApp": "వాట్సాప్ వాట్సప్ వాట్సాప్",
     "File Explorer": "ఫైల్ఎక్స్ప్లోరర్ ఫైలుఎక్స్పోరర్ ఫైల్మేనేజర్ ఎక్స్ప్లోరర్",
@@ -180,8 +180,9 @@ _RIGHT = r"(?:కుడి|రైట్)(?:\s*(?:వైపు|పక్క|స�
 _LEFT = r"(?:ఎడమ|ఎడం|ఎడ|లెఫ్ట్)(?:\s*(?:వైపు|పక్క|సైడ్|సైడు|భాగం))?(?:\s*(?:లో|కి|కు|న|ని))?"
 _SCREEN = r"(?:స్క్రీన్|స్క్రీను|మానిటర్)"
 _AT = r"(?:\s*(?:లో|లోకి|కి|కు|మీద|పైన|పై|ని))?"
-_FIRST = rf"(?:(?:మొదటి|ఫస్ట్|మెయిన్)\s*{_SCREEN}|{_SCREEN}\s*(?:వన్|ఒకటి|1)){_AT}"
-_SECOND = rf"(?:(?:రెండో|రెండవ|రెండు|సెకండ్)\s*{_SCREEN}|{_SCREEN}\s*(?:టూ|టు|రెండు|2)){_AT}"
+_LAPTOP, _HP = r"ల్యా?ప్\s?టా?ప్", r"(?:హెచ్|ఎచ్|హెచ)\s?పి|(?:హెచ్|ఎచ్)\s?పీ"
+_FIRST = rf"(?:(?:మొదటి|ఫస్ట్|మెయిన్|{_LAPTOP})\s*{_SCREEN}|{_SCREEN}\s*(?:వన్|ఒకటి|1)|{_LAPTOP}(?=\s*(?:లో|మీద|పైన))){_AT}"
+_SECOND = rf"(?:(?:రెండో|రెండవ|రెండు|సెకండ్|{_HP})\s*{_SCREEN}|{_SCREEN}\s*(?:టూ|టు|రెండు|2)|(?:{_HP})(?=\s*(?:లో|మీద|పైన))){_AT}"
 _LEFT_SCREEN, _RIGHT_SCREEN = (
     rf"(?:{side})(?:\s*(?:వైపు|పక్క|సైడ్|సైడు))?\s*(?:ఉన్న\s*)?{_SCREEN}{_AT}" for side in ("ఎడమ|ఎడం|ఎడ|లెఫ్ట్", "కుడి|రైట్")
 )
@@ -220,6 +221,14 @@ _SEARCH = re.compile(
     rf"^(?P<site>యూట్యూబ్|గూగుల్)\s*(?:లో|లోకి|ఓపెన్\s*చేసి)?\s*(?P<what>.+?)\s*(?:ని|కోసం|అని|వీడియోస్)?\s*"
     rf"(?:వెతుకు|వెదుకు|వెతకండి|వెతికి\s*చూపించు|సెర్చ్(?:{_DO})?|చూపించు|చూపు|ఓపెన్(?:{_DO})?){_END}"
 )
+_SIDE_THEN = re.compile(rf"^(?:(?P<left>{_LEFT})|(?P<right>{_RIGHT}))\s+(?P<rest>\S.*)$")
+# Only a screen: from now on everything opens there.
+_USE = re.compile(rf"^(?:(?:అన్ని|అన్నీ|ఎప్పుడు|ఎప్పుడూ|మాత్రమే)\s+)*(?:{_OPENED}(?:{_DO})?|వాడ\S{{0,3}}|యూస్(?:{_DO})?){_END}")
+_START_MENU = re.compile(r"^స్టార్ట్\s*మ[ిీెే]న\S{0,4}\s+")
+_FULL_VIDEO = re.compile(
+    rf"^(?:వీడియో(?:ని|ను)?\s*)?ఫు?ల్\s*{_SCREEN}(?:\s*(?:లో|కి|ని))?\s*(?:(?P<off>ఆఫ్|క్లోజ్|తీసెయ్|వద్దు|ఎగ్జిట్)(?:{_DO})?"
+    rf"|(?:ఆన్\s*)?(?:{_DO}|చూపించు|చూపు|పెట్టు|ప్లే(?:{_DO})?))?{_END}"
+)
 _THIS = re.compile(r"^(?:|ఇది|ఇదే|దీన్ని|దీనిని|ఈ\s*(?:విండో|పేజీ|స్క్రీన్)|విండో)$")
 _EDGES = re.compile(r"^(?:ఆ|ఈ|నా|ఒకసారి|కొంచెం|ప్లీజ్)\s+|\s*(?:\s(?:ని|ను|నీ|కి|కు|లో|యాప్|విండో|పేజీ|ఒకసారి|కొంచెం|ప్లీజ్))$")
 
@@ -247,7 +256,7 @@ def _page(text: str, names) -> str | None:
     Bakes, play the tomato rasam video")."""
     if _NOT_A_VIDEO.search(text):
         return None
-    name, text = names.take(text) if names is not None else ("", text)
+    name, text = names.take(text, pages=True) if names is not None else ("", text)
     tube = channel = does = play = video = open_video = False
     what, last = [], ""
     for word in text.split():
@@ -295,11 +304,28 @@ def command(text: str, names=None) -> str | None:
     m = _SCROLL.match(text)
     if m:
         return "scroll down" if m["down"] else "scroll up"
+    m = _FULL_VIDEO.match(text)
+    if m:
+        return "exit full screen" if m["off"] else "full screen"
+    text = _START_MENU.sub("", text)
     on = _ON_SCREEN.search(text)
-    there = f" {_IN_ENGLISH[next(n for n, _ in _SCREENS if on[n])]}" if on else ""
-    page = None if goes_on(text) else _page(f"{text[: on.start()]} {text[on.end() :]}" if on else text, names)
+    if on and not goes_on(text):
+        # The same request without its screen, then the screen: it may name a side too.
+        there = _IN_ENGLISH[next(n for n, _ in _SCREENS if on[n])]
+        rest = " ".join(f"{text[: on.start()]} {text[on.end() :]}".split())
+        if _USE.match(rest):
+            return f"use {there.removeprefix('on ')}"
+        english = command(rest, names) if rest else None
+        if english and english.startswith(("open ", "play ", "keep ")):
+            return f"{english} {there}"
+    m = _SIDE_THEN.match(text)
+    if m:  # "on the left side, open Notepad"
+        english = command(m["rest"], names)
+        if english and english.startswith("open ") and " on the " not in english:
+            return f"{english} {_IN_ENGLISH['left' if m['left'] else 'right']}"
+    page = None if on or goes_on(text) else _page(text, names)
     if page:
-        return page + there
+        return page
     m = _SEARCH.match(text)
     if m and names is not None:
         what = names.right(m["what"])
@@ -317,8 +343,9 @@ def command(text: str, names=None) -> str | None:
         there = _PUT_THERE.match(m["what"])  # "open the browser on the second screen"
         place = next((n for n, _ in _PLACES if there[n]), "") if there else ""
         what = names.right(m["what"]) if names is not None else m["what"]
-        if place in dict(_SCREENS):
+        if place in dict(_SCREENS) or place in ("left", "right"):
             what = there["what"]
+            what = names.right(what) if names is not None else what
         elif place:
             return None
         english = what if what.isascii() else _what(what)

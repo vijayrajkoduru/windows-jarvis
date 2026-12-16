@@ -65,6 +65,7 @@ CONTROL_FILE = Path.home() / ".freefall" / f"control-{BRAIN_PORT}.json"
 HOME = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "JARVIS"
 LOG_FILE = HOME / "jarvis.log"
 NAMES_FILE = HOME / "names.json"  # the user's own names (see jarvis_links.py)
+SCREEN_FILE = HOME / "screen.txt"  # the screen everything opens on, when the user chose one
 GUARD_PORT = 48179  # one listener per user session
 
 WAKE = re.compile(
@@ -120,12 +121,21 @@ NOISE = re.compile(
 # Whisper's hint (start-voice.ps1), written out for a sound it could not make out.
 HINT = re.compile(r"^\W*(?:is a computer assistant|names?\W+jarvis)\b", re.IGNORECASE)
 _UPPER = re.compile(r"^(?:upper|oh pen|often)\s+(?=\w)", re.IGNORECASE)  # "open" at times
+_AGAIN = re.compile(
+    r"^(?:\w+\W+){0,2}(?:hey\s+)?jarvis\b[\s,.!?]+(?=\w)|[\s,.]+jarvis$", re.IGNORECASE
+)  # the name twice
+_START_MENU = re.compile(
+    r"^(?:in|from|go\s+to|open)\s+(?:the\s+)?start\s+menu[\s,.]+(?:and\s+)?(?=open\b)", re.IGNORECASE
+)
+# A request about screens or sides that the model gets: it is told what is where.
+PLACES = re.compile(r"\b(?:screens?|monitors?|displays?|side|left|right|laptop|hp)\b", re.IGNORECASE)
+PAIR_S = 600.0  # "keep the browser right side", then "open VS Code in left side": next to it
 _VERB = re.compile(r"^(open|close|maximi[sz]e|minimi[sz]e|play|search)(?:e?d)?\s*[,.]?\s+", re.IGNORECASE)
 
 
 def as_command(cmd: str) -> str:
     """ "opened the browser", "Close, WhatsApp": how Whisper writes a command at times."""
-    return _VERB.sub(r"\1 ", _UPPER.sub("open ", cmd))
+    return _VERB.sub(r"\1 ", _UPPER.sub("open ", _START_MENU.sub("", _AGAIN.sub("", cmd))))
 
 
 def looped(text: str) -> bool:
@@ -498,6 +508,11 @@ class Jarvis:
         self.names = jarvis_links.Names(NAMES_FILE)
         self.videos = jarvis_videos.Finder()
         self.channel_until = 0.0  # the user's channel was opened a short time ago
+        self.beside: tuple = (0.0, "", 0, None)  # the last window put on a side: when, side, window, its screen
+        try:
+            self.screen = SCREEN_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            self.screen = ""
 
     def ask(self) -> None:
         """Wait for the task, or for the rest of it, and say so."""
@@ -618,7 +633,7 @@ class Jarvis:
             beep("wake")
             return what
         self.request += 1
-        if kind == "task" and self.place_window(cmd):
+        if kind == "task" and (self.use_screen(cmd) or self.full_screen(cmd) or self.place_window(cmd)):
             return what
         both = OPEN_TYPE.match(cmd) if kind == "task" else None
         if both and not COMPOSE.search(both[2]):
@@ -644,14 +659,68 @@ class Jarvis:
         direct = jarvis_links.opens(to_open, self.names) if kind == "task" else None
         if direct and (page := self.names.videos_of()) and direct == f"open {page}":
             self.channel_until = time.monotonic() + ON_CHANNEL_S
-        if screen and (direct or OPEN_ONE.match(to_open)):
+        if (screen or self.screen) and (direct or OPEN_ONE.match(to_open)):
             self.sign.show("sent", f"On it: {cmd}")
             beep("sent")
             args = (direct or to_open, screen, cmd, self.request)
             threading.Thread(target=self.open_on_screen, args=args, daemon=True).start()
             return what
+        if kind == "task" and not direct and PLACES.search(cmd) and (where := jarvis_windows.Desktop().describe()):
+            cmd = f"{cmd}\n({where})"
         self.ask_app(kind, direct or cmd, said)
         return what
+
+    def use_screen(self, cmd: str) -> bool:
+        """ "Use the second screen": from now on everything opens there."""
+        screen = jarvis_windows.use(cmd)
+        if screen is None:
+            return False
+        if screen and not jarvis_windows.Desktop().screen(0, screen):
+            self.sign.show("error", "I cannot find that screen")
+            beep("error")
+            return True
+        self.screen = screen
+        try:
+            SCREEN_FILE.write_text(screen, encoding="utf-8")
+        except OSError as exc:
+            log.warning("the screen is not remembered (%s)", type(exc).__name__)
+        name = {"first": "first", "second": "second", "left_screen": "left", "right_screen": "right"}.get(screen)
+        self.sign.show("sent", f"OK: I open things on the {name} screen" if name else "OK: any screen")
+        beep("sent")
+        return True
+
+    def full_screen(self, cmd: str) -> bool:
+        """The YouTube video over the whole screen, or back. False: not that,
+        or there is no such page (then it is about the window)."""
+        on = jarvis_links.full_screen(cmd)
+        hwnd = None if on is None else jarvis_windows.Desktop().find("youtube")
+        if not hwnd:
+            return False
+        self.sign.show("sent", f"On it: {cmd}")
+        beep("sent")
+        threading.Thread(target=self.fill_screen, args=(on, self.request), daemon=True).start()
+        return True
+
+    def fill_screen(self, on: bool, request: int, wait: float = 4.0) -> None:
+        """YouTube's own key for it, once its page is in front."""
+
+        def go_on() -> bool:
+            return request == self.request
+
+        try:
+            desktop = jarvis_windows.Desktop()
+            hwnd = desktop.find("youtube")
+            if hwnd and hwnd != foreground() and not finished(start("open browser"), go_on):
+                return
+            if not wait_in_front("youtube", go_on, wait):
+                if go_on():
+                    self.sign.show("error", "The video is not in front")
+                return
+            if desktop.is_full_screen(foreground()) != on:
+                control("run_task", text="press f")
+        except Exception as exc:
+            log.warning("could not finish: %s", type(exc).__name__)
+            self.sign.show("error", "JARVIS could not finish that")
 
     def place_window(self, cmd: str) -> bool:
         """A command that puts a window somewhere, done here at once. False:
@@ -668,7 +737,7 @@ class Jarvis:
             self.sign.show("error", "Click the window first, or say its name")
             beep("error")
             return True
-        if desktop.place(hwnd, place):
+        if self.put(desktop, hwnd, place):
             self.sign.show("sent", f"Done: {cmd}")
             beep("sent")
         elif place == "close":
@@ -679,6 +748,20 @@ class Jarvis:
             self.sign.show("error", "Windows did not let me move that window")
             beep("error")
         return True
+
+    def put(self, desktop, hwnd: int, place: str) -> bool:
+        """Place the window. A side without a screen is next to the window
+        that was just put on the other side, whichever screen that is on."""
+        when, side, other, work = self.beside
+        near = place in ("left", "right") and side not in ("", place) and hwnd != other
+        if near and time.monotonic() - when < PAIR_S:
+            done = desktop.place(hwnd, place, work)
+        else:
+            done = desktop.place(hwnd, place)
+        side = place.rpartition("+")[2]
+        if done and side in ("left", "right"):
+            self.beside = (time.monotonic(), side, hwnd, desktop.monitor(hwnd))
+        return done
 
     def refused(self, reply: dict) -> bool:
         """Say why the app did not take a request; False when it did."""
@@ -731,6 +814,8 @@ class Jarvis:
         if found:
             log.info("playing %s (%s)", found.name, found.address)
             self.open_on_screen(f"open {found.address}", screen, shown, request)
+            if play.full and request == self.request:
+                self.fill_screen(True, request, 15.0)
             return
         log.info("no such video found: the model looks for it")
         if play.channel and page:
@@ -741,8 +826,9 @@ class Jarvis:
         self.open_on_screen(f"open {to}", screen, shown, request, PLAY.format(about=about))
 
     def open_on_screen(self, cmd: str, screen: str, said: str, request: int, then: str = "") -> None:
-        """Open it, then put its window on that screen ("": leave it where it
-        is), then give the model the task `then`."""
+        """Open it, then put its window there (a screen, a side or both; "":
+        on the screen the user chose for everything, if any), then give the
+        model the task `then`."""
 
         def go_on() -> bool:
             return request == self.request
@@ -755,7 +841,7 @@ class Jarvis:
                 if go_on():
                     self.sign.show("error", f"Could not finish: {said}")
                 return
-            if screen:
+            if screen or self.screen:
                 self.to_screen(cmd, screen, go_on)
             if then and go_on():
                 self.ask_app("task", then, said)
@@ -764,17 +850,23 @@ class Jarvis:
             self.sign.show("error", "JARVIS could not finish that")
 
     def to_screen(self, cmd: str, screen: str, go_on) -> None:
-        """Put the window that `cmd` opened on that screen."""
+        """Put the window that `cmd` opened there; "": on the screen the user
+        chose, unless it is on it already."""
         one = OPEN_ONE.match(cmd)
         name = one[1] if one else "browser"
-        desktop, end = jarvis_windows.Desktop(), time.monotonic() + 6.0
+        desktop, end = jarvis_windows.Desktop(), time.monotonic() + 15.0
         # A website by its name opens in the browser.
         while not (hwnd := desktop.find(name) or (desktop.find("browser") if one is None else None)):
             if time.monotonic() > end or not go_on():
                 break
             time.sleep(0.2)
-        if go_on() and not (hwnd and desktop.place(hwnd, screen)):
-            self.sign.show("error", "It is open, but I could not move it to that screen")
+        if not go_on():
+            return
+        if not screen:
+            if hwnd and desktop.screen(hwnd, self.screen) not in (None, desktop.monitor(hwnd)):
+                desktop.place(hwnd, self.screen)
+        elif not (hwnd and self.put(desktop, hwnd, screen)):
+            self.sign.show("error", "It is open, but I could not move it there")
 
     def ask_app(self, kind: str, cmd: str, said: str) -> None:
         """Send `cmd`; the sign shows it as it was `said`."""
