@@ -255,6 +255,11 @@ pub fn brain_log_path(local_appdata: &Path) -> PathBuf {
     local_appdata.join("Freefall").join("Logs").join("brain.log")
 }
 
+/// Where verified update installers are kept until they run.
+pub fn updates_dir(local_appdata: &Path) -> PathBuf {
+    local_appdata.join("Freefall").join("Updates")
+}
+
 /// The company that receives data for a vendor prefix; None when nothing
 /// leaves the PC (a local model, the scripted Demo).
 pub fn company(vendor: &str) -> Option<&'static str> {

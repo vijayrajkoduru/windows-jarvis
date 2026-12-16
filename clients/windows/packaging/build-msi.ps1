@@ -3,7 +3,8 @@
   Build the Freefall MSI for Windows x64: the client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  1. cargo build --locked --release of freefall-windows: the tray app
+     (freefall-app.exe, the Start menu entry) and the terminal client.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -15,11 +16,12 @@
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
-  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
+  4. WiX Toolset 5 and its UI and Util extensions (pinned) build
+     out\Freefall-<version>-x64.msi.
 
   It builds a file. It does not sign, upload or publish anything. It prints
   the shipped executables, DLLs and .pyd files that are not signed (the
-  client and some dependency wheels); Smart App Control judges those by
+  two programs and some dependency wheels); Smart App Control judges those by
   reputation.
 
 .EXAMPLE
@@ -55,12 +57,14 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-app
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+foreach ($Exe in @("freefall-windows.exe", "freefall-app.exe")) {
+  Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\$Exe") -Destination (Join-Path $Stage "bin")
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -227,9 +231,9 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# The two launchers: freefall.cmd (the Start menu entry) starts the brain
-# through freefall-brain.cmd and asks for tasks. cmd.exe runs them, so no new
-# program ships. Written with CRLF line ends: cmd can miss a `goto` label in a
+# The two launchers for a terminal: freefall.cmd starts the brain through
+# freefall-brain.cmd and asks for tasks (the Start menu entry is the tray app,
+# which starts the brain itself). Written with CRLF line ends: cmd can miss a `goto` label in a
 # file with LF only, whatever the checkout's line ends are.
 function Test-Ascii([string] $Text) { -not @($Text.ToCharArray() | Where-Object { [int] $_ -gt 127 }) }
 foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd")) {
@@ -268,7 +272,7 @@ if ($Hits) {
   throw "build-machine paths left in the package (see above)"
 }
 
-# What still ships unsigned: the client (until it has a code-signing
+# What still ships unsigned: the two programs (until they have a code-signing
 # certificate) and the compiled parts of some dependency wheels. Smart App
 # Control judges these by reputation, not signature.
 $Unsigned = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $PeFilter |
@@ -286,15 +290,19 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
 }
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Freefall-$Version-x64.msi"
-# The UI extension (license, progress and last pages), pinned to the WiX
+# The UI extension (license, progress and last pages) and the Util extension
+# (WixShellExec: "Start Freefall now" on the last page), pinned to the WiX
 # version, in a cache under out\ (wix reads .wix\extensions in the current
 # folder) so no extension from this machine's global cache is used.
 $UiExt = "WixToolset.UI.wixext/$WixVersion"
+$UtilExt = "WixToolset.Util.wixext/$WixVersion"
 Push-Location -LiteralPath $Out
 try {
-  & $Wix extension add $UiExt
-  if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
-  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt `
+  foreach ($Ext in @($UiExt, $UtilExt)) {
+    & $Wix extension add $Ext
+    if ($LASTEXITCODE -ne 0) { throw "cannot add $Ext" }
+  }
+  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt -ext $UtilExt `
     -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {

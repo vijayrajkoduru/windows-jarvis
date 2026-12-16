@@ -3,11 +3,12 @@
 The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
-last page that names the install folder; a Start menu entry starts the brain
-and asks for tasks through a cmd launcher (no new program); and Apps and
-features lists Freefall. The CI and release msi jobs install the built MSI,
-check all of that and remove it (check-msi.ps1). These tests read the files;
-the MSI is built and installed on Windows in CI.
+last page that names the install folder and offers to start Freefall; the
+Start menu entry starts the tray app (freefall-app), and freefall.cmd stays
+for a terminal; Apps and features lists Freefall, and removing it also
+removes the remover's "Start when I sign in" entry. The CI and release msi
+jobs install the built MSI, check all of that and remove it (check-msi.ps1).
+These tests read the files; the MSI is built and installed on Windows in CI.
 """
 
 import re
@@ -39,13 +40,13 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_the_start_menu_entry_starts_the_tray_app():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
+    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]bin\\freefall-app.exe"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
@@ -63,6 +64,39 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
     assert last.get("Sequence") == "ui" and last.get("After") == "CostFinalize"
     assert "[INSTALLFOLDER]" in last.get("Value") and "Start menu" in last.get("Value")
     assert len(last.get("Value")) <= 120, "the last page has room for about three short lines"
+
+
+def test_the_last_page_offers_to_start_freefall_as_the_user():
+    pkg = wxs().find(f"{W}Package")
+    props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
+    assert props["WIXUI_EXITDIALOGOPTIONALCHECKBOX"] == "1", "ticked"
+    assert props["WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT"] == "Start Freefall now"
+    (target,) = [p for p in pkg.findall(f"{W}SetProperty") if p.get("Id") == "WixShellExecTarget"]
+    assert target.get("Value") == "[INSTALLFOLDER]bin\\freefall-app.exe" and target.get("Sequence") == "ui"
+    (start,) = [a for a in pkg.findall(f"{W}CustomAction") if a.get("Id") == "StartFreefall"]
+    assert start.get("DllEntry") == "WixShellExec" and start.get("Impersonate") == "yes"
+    assert start.get("BinaryRef") == "Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+    (publish,) = pkg.find(f"{W}UI").findall(f"{W}Publish")
+    assert (publish.get("Dialog"), publish.get("Control"), publish.get("Value")) == (
+        "ExitDialog",
+        "Finish",
+        "StartFreefall",
+    )
+    assert publish.get("Condition") == "WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed"
+
+
+def test_removing_freefall_forgets_the_sign_in_entry_and_an_upgrade_keeps_it():
+    pkg = wxs().find(f"{W}Package")
+    (forget,) = [a for a in pkg.findall(f"{W}CustomAction") if a.get("Id") == "ForgetSignIn"]
+    assert forget.get("ExeCommand") == '"[INSTALLFOLDER]bin\\freefall-app.exe" --forget-sign-in'
+    # As the user who removes it (their HKCU), before the files go; a failure
+    # does not stop the removal.
+    assert (forget.get("Execute"), forget.get("Impersonate"), forget.get("Return")) == ("deferred", "yes", "ignore")
+    (custom,) = pkg.find(f"{W}InstallExecuteSequence").findall(f"{W}Custom")
+    assert custom.get("Action") == "ForgetSignIn" and custom.get("Before") == "RemoveFiles"
+    assert custom.get("Condition") == 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
+    app = (ROOT / "clients/windows/src/win/app.rs").read_text(encoding="utf-8")
+    assert 'any(|a| a == "--forget-sign-in")' in app and "startup::set(false)" in app
 
 
 def test_apps_and_features_lists_it_with_links_and_no_modify():
@@ -139,20 +173,32 @@ def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
     # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
-    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
+    assert ours["Property"] == {
+        "ARPURLINFOABOUT",
+        "ARPHELPLINK",
+        "WIXUI_EXITDIALOGOPTIONALCHECKBOX",
+        "WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT",
+    }, "the check sees our properties"
 
 
-def test_the_build_pins_the_ui_extension_and_passes_the_license():
+def test_the_build_pins_the_ui_and_util_extensions_and_passes_the_license():
     assert '$UiExt = "WixToolset.UI.wixext/$WixVersion"' in SCRIPT
-    assert "& $Wix extension add $UiExt" in SCRIPT and "-ext $UiExt" in SCRIPT
+    assert '$UtilExt = "WixToolset.Util.wixext/$WixVersion"' in SCRIPT
+    assert "foreach ($Ext in @($UiExt, $UtilExt))" in SCRIPT and "& $Wix extension add $Ext" in SCRIPT
+    assert "-ext $UiExt -ext $UtilExt" in SCRIPT
     assert '-d "LicenseRtf=$LicenseRtf"' in SCRIPT
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
-    copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\freefall-windows.exe"]
+def test_the_build_ships_the_two_programs_it_builds():
+    # The tray app and the terminal client, both from this cargo build; cmd.exe
+    # runs the launchers.
+    assert "-p freefall-windows --bin freefall-windows --bin freefall-app" in SCRIPT
+    assert 'foreach ($Exe in @("freefall-windows.exe", "freefall-app.exe"))' in SCRIPT
+    copies = re.findall(r"Copy-Item [^\n]*", SCRIPT)
+    assert [c for c in copies if ".exe" in c or "$Exe" in c] == [
+        'Copy-Item -LiteralPath (Join-Path $Root "clients\\target\\release\\$Exe") -Destination (Join-Path $Stage "bin")'
+    ]
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
@@ -186,6 +232,8 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         'DisplayName -ceq "Freefall"',
         "Start Menu\\Programs\\Freefall.lnk",
         'Join-Path $InstallDir "freefall.cmd"',
+        'Join-Path $InstallDir "bin\\freefall-app.exe"',
+        "the sign-in entry is still there after uninstall",
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",

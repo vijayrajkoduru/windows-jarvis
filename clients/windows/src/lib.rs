@@ -22,6 +22,7 @@
 
 pub mod app_menu;
 pub mod app_model;
+pub mod app_update;
 pub mod background;
 pub mod brain_launch;
 pub mod forms;

@@ -19,6 +19,7 @@ pub mod cmd {
     pub const LOG: u32 = 32;
     pub const LOGIN: u32 = 33;
     pub const SETUP: u32 = 34;
+    pub const UPDATES: u32 = 35;
     pub const QUIT: u32 = 99;
 }
 
@@ -144,6 +145,7 @@ pub fn menu(s: &MenuState) -> Vec<MenuItem> {
         item(cmd::KEYS, "Model and keys\u{2026}"),
         item(cmd::SETTINGS, "Settings\u{2026}"),
         item(cmd::LOG, "Open the brain's log"),
+        item(cmd::UPDATES, "Check for updates\u{2026}"),
         with(item(cmd::LOGIN, "Start when I sign in"), true, s.start_at_login, false),
         item(cmd::SETUP, "Run setup again\u{2026}"),
         MenuItem::Separator,
@@ -218,6 +220,7 @@ mod tests {
         assert!(!enabled(&m, cmd::STOP), "nothing to stop");
         assert!(checked(&m, cmd::MODE_DRY_RUN) && !checked(&m, cmd::MODE_DRIVE));
         assert!(find(&m, cmd::RECONNECT).is_none());
+        assert!(enabled(&m, cmd::UPDATES), "updates need no brain");
         let m = menu(&MenuState {
             busy: true,
             offline: true,

@@ -1,12 +1,15 @@
 <!--
-  Freefall for Windows: the client binary and the bundled brain (python.org's
+  Freefall for Windows: the tray app (bin\freefall-app.exe), the terminal
+  client (bin\freefall-windows.exe) and the bundled brain (python.org's
   signed embeddable CPython with the brain and its pinned dependencies). WiX
-  Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
-  files and passes the three variables below.
-  Per-machine install into Program Files; bin\ goes on PATH. A Start menu
-  entry "Freefall" runs freefall.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
-  where Freefall went and how to start it. Apps and features lists it.
+  Toolset 5 and its UI and Util extensions, built by build-msi.ps1, which
+  stages the files and passes the three variables below.
+  Per-machine install into Program Files; bin\ goes on PATH. The Start menu
+  entry "Freefall" starts the tray app, which starts the brain itself;
+  freefall.cmd stays for a terminal. The installer shows the license,
+  progress, and a last page that says where Freefall went, with "Start
+  Freefall now" ticked. Apps and features lists it. Removing it also removes
+  the remover's "Start when I sign in" entry; an upgrade keeps it.
 
   Built on the public msi job, which also installs it, checks the Start menu
   entry and the Apps and features entry, and removes it (check-msi.ps1).
@@ -33,7 +36,7 @@
       <Directory Id="INSTALLFOLDER" Name="Freefall" />
     </StandardDirectory>
 
-    <!-- Everything build-msi.ps1 staged: bin\, brain\, freefall.cmd, freefall-brain.cmd, LICENSE.txt. -->
+    <!-- Everything build-msi.ps1 staged: bin\ (both programs), brain\, freefall.cmd, freefall-brain.cmd, LICENSE.txt. -->
     <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
@@ -43,15 +46,16 @@
     </Component>
 
     <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
-         Start menu in a per-machine install). cmd.exe runs the launcher, so
-         no new program ships for it. A shortcut's component needs a registry
-         key path under HKCU (ICE43), as in WiX's own Start menu example. -->
+         Start menu in a per-machine install): the tray app. A second start
+         of it opens the ask box of the one already running. A shortcut's
+         component needs a registry key path under HKCU (ICE43), as in WiX's
+         own Start menu example. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuEntry" Guid="3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13">
         <Shortcut Id="FreefallStart"
                   Name="Freefall"
-                  Description="Start the Freefall brain and give it tasks"
-                  Target="[INSTALLFOLDER]freefall.cmd"
+                  Description="Freefall in the notification area: ask, talk, and see what it does"
+                  Target="[INSTALLFOLDER]bin\freefall-app.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -63,13 +67,41 @@
       <ComponentRef Id="StartMenuEntry" />
     </Feature>
 
+    <!-- "Start when I sign in" is the user's own Run value (HKCU), written by
+         the tray app, so the package cannot remove it as its own. Removing
+         Freefall runs the app once as that user, before its files go, to
+         delete it; a failure does not stop the removal. An upgrade keeps it:
+         the new version is at the same path. -->
+    <CustomAction Id="ForgetSignIn"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]bin\freefall-app.exe&quot; --forget-sign-in"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="ForgetSignIn" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
     <!-- License, progress and a last page. The last page names the folder,
-         set at run time so [INSTALLFOLDER] is the real one. -->
+         set at run time so [INSTALLFOLDER] is the real one, and offers to
+         start the tray app (WixShellExec from the Util extension, run as the
+         user from the installer's own window, never elevated). -->
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-                 Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall."
+                 Value="Freefall is installed in [INSTALLFOLDER]. Its icon sits by the clock; Start menu: Freefall."
                  After="CostFinalize"
                  Sequence="ui" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Freefall now" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <SetProperty Id="WixShellExecTarget"
+                 Value="[INSTALLFOLDER]bin\freefall-app.exe"
+                 After="CostFinalize"
+                 Sequence="ui" />
+    <CustomAction Id="StartFreefall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartFreefall"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
   </Package>
 </Wix>

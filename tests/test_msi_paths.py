@@ -18,9 +18,10 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     script = root / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    exe = root / "clients/target/release/freefall-windows.exe"
-    exe.parent.mkdir(parents=True)
-    exe.write_bytes(b"fixture")
+    release = root / "clients/target/release"
+    release.mkdir(parents=True)
+    for exe in ("freefall-windows.exe", "freefall-app.exe"):
+        (release / exe).write_bytes(exe.encode())
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"
@@ -52,4 +53,5 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
         timeout=30,
     )
     assert not stale.exists()
-    assert (stage / "bin" / exe.name).read_bytes() == b"fixture"
+    for exe in ("freefall-windows.exe", "freefall-app.exe"):
+        assert (stage / "bin" / exe).read_bytes() == exe.encode(), exe

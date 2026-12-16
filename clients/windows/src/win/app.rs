@@ -7,7 +7,8 @@
 //! thread starts the brain, connects, and runs `run_app`; the two talk only
 //! through channels (`Request` down, `Note` up, with a posted WM_NOTE so the
 //! UI wakes). Nothing is shared before setup has named who receives the
-//! screen and the user agreed.
+//! screen and the user agreed. Updates run on their own threads the same way
+//! (WM_DONE), and only after the user asked.
 
 use std::cell::RefCell;
 use std::io::Write as _;
@@ -31,28 +32,32 @@ use freefall_client_core::{Client, ClientConfig};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Recovery::{
+    RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, KillTimer, MSG,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow,
-    SetTimer, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW, WS_POPUP,
+    SetTimer, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP,
+    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::CLIENT_NAME;
 use crate::app_menu::{self, MenuState, cmd};
 use crate::app_model::{self, PROVIDERS, Settings, brain_key_envs, provider_of};
-use crate::brain_launch::{self, BrainSettings, Started, Supervisor};
+use crate::app_update::{self, Check, Downloaded};
+use crate::brain_launch::{self, BrainSettings, Python, Started, Supervisor};
 use crate::forms::{self, Form, IDCANCEL};
 use crate::key_check::{self, Verdict};
 use crate::overlay_model::{Overlay, State};
 use crate::win::forms::{self as winforms, Action};
 use crate::win::overlay::OverlayWindow;
 use crate::win::tray::{Look, Tray, WM_DONE, WM_NOTE, WM_TRAY, show_menu};
-use crate::win::{credentials, keycheck, monitor::Monitor, startup};
+use crate::win::{credentials, keycheck, monitor::Monitor, startup, update as updates};
 
 const CLASS: PCWSTR = w!("FreefallApp");
 const MUTEX: PCWSTR = w!("Local\\Freefall.App");
@@ -85,12 +90,21 @@ mod id {
     pub const ALLOW: u16 = crate::forms::ALLOW;
     pub const AGREE: u16 = 204;
     pub const ASK: u16 = 205;
+    pub const INSTALL: u16 = 206;
+    pub const NOTES: u16 = 207;
+    pub const RELEASES: u16 = 208;
 }
 
 /// Finished background work, posted back with WM_DONE.
 enum Done {
     /// The keys were checked with their companies.
     Checked(ModelChoice, Vec<(&'static str, Option<Verdict>)>),
+    /// What an update check found, for the "checking" form.
+    UpdateFound(isize, Python, Check),
+    /// Download progress in percent, for the update form.
+    UpdateProgress(isize, u8),
+    /// The verified installer, or why there is none.
+    UpdateReady(isize, Result<Downloaded, String>),
 }
 
 /// What the model form asked for.
@@ -129,6 +143,10 @@ struct Ui {
     ask: Option<isize>,
     setup: Option<isize>,
     checking: bool,
+    /// The one open updates form, and whether a download runs for it.
+    updates: Option<isize>,
+    updating: bool,
+    updates_dir: PathBuf,
     timer: bool,
     taskbar_created: u32,
 }
@@ -211,7 +229,20 @@ fn mode_name(m: Mode) -> &'static str {
 }
 
 /// The app's entry point: 0 when it quit normally.
+///
+/// `--forget-sign-in` only removes the start-at-sign-in entry and exits (the
+/// installer runs it when Freefall is removed). Other arguments (`--at-sign-in`,
+/// `--restarted`) start the app as usual.
 pub fn main() -> i32 {
+    if std::env::args().skip(1).any(|a| a == "--forget-sign-in") {
+        return match startup::set(false) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("freefall-app: {e}");
+                1
+            }
+        };
+    }
     match run() {
         Ok(()) => 0,
         Err(e) => {
@@ -250,6 +281,7 @@ fn run() -> Result<(), String> {
         .ok_or("LOCALAPPDATA is not set")?;
     let settings_path = app_model::settings_path(&appdata);
     let log_path = app_model::brain_log_path(&local);
+    let updates_dir = app_model::updates_dir(&local);
     open_app_log(&log_path.with_file_name("app.log"));
     app_log(&format!("freefall-app {} started", env!("CARGO_PKG_VERSION")));
     let s = Settings::load(&settings_path);
@@ -280,6 +312,15 @@ fn run() -> Result<(), String> {
             None,
         )
         .map_err(|e| format!("could not make the app's window: {e}"))?
+    };
+    // An installer that closes the app (Restart Manager) starts it again
+    // afterwards; a crash, a hang or a reboot does not.
+    // SAFETY: a static command line, copied by Windows.
+    let _ = unsafe {
+        RegisterApplicationRestart(
+            w!("--restarted"),
+            RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT,
+        )
     };
     // SAFETY: registers (or looks up) a system-wide message id.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -316,6 +357,9 @@ fn run() -> Result<(), String> {
             ask: None,
             setup: None,
             checking: false,
+            updates: None,
+            updating: false,
+            updates_dir,
             timer: false,
             taskbar_created,
         })
@@ -337,19 +381,24 @@ fn run() -> Result<(), String> {
             }
         }
     }
-    // Quit: the session lets go of everything and stops the brain it started.
-    app_log("quit: asked");
-    let ui = UI.with(|u| u.borrow_mut().take());
+    shutdown();
+    Ok(())
+}
+
+/// Quit: the session lets go of everything and stops the brain it started.
+/// Once; later calls find nothing to do.
+fn shutdown() {
+    let ui = UI.with(|u| u.try_borrow_mut().ok().and_then(|mut u| u.take()));
     if let Some(ui) = ui {
+        app_log("quit: asked");
         let _ = ui.requests.send(Request::Quit);
         let Ui { session, tray, .. } = ui;
         drop(tray); // the icon goes at once
         if let Some(t) = session {
             let _ = t.join();
         }
+        app_log("quit: done");
     }
-    app_log("quit: done");
-    Ok(())
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -373,6 +422,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_SHOW => {
             open_main();
+            LRESULT(0)
+        }
+        // Windows signs out or shuts down, or an installer (Restart Manager)
+        // needs the app's files: say yes, then let go of everything before
+        // Windows ends the process.
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                shutdown();
+                // SAFETY: our own window; WM_DESTROY ends the message loop.
+                let _ = unsafe { DestroyWindow(hwnd) };
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TICK => {
@@ -487,6 +548,18 @@ fn session(
 
 /// Start the brain if this app runs it, then connect a session with the
 /// current settings. Called for every new session.
+/// The Python that runs the brain: the installer's, FREEFALL_PYTHON, or a
+/// source checkout's .venv.
+fn brain_python() -> Result<Python, String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    let env_python = std::env::var("FREEFALL_PYTHON").ok();
+    brain_launch::find_python(&exe_dir, env_python.as_deref(), |p| p.exists())
+        .ok_or_else(|| "Python for the brain was not found: reinstall Freefall, or set FREEFALL_PYTHON".to_string())
+}
+
 fn connect(
     settings: &Mutex<Settings>,
     sup: &mut Supervisor,
@@ -508,13 +581,7 @@ fn connect(
         .ok_or("the brain's address must be on this PC: ws://127.0.0.1:PORT/v1/session")?;
     let mut token = None;
     if s.start_brain {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
-        let env_python = std::env::var("FREEFALL_PYTHON").ok();
-        let python = brain_launch::find_python(&exe_dir, env_python.as_deref(), |p| p.exists())
-            .ok_or("Python for the brain was not found: reinstall Freefall, or set FREEFALL_PYTHON")?;
+        let python = brain_python()?;
         let mut keys = Vec::new();
         for env in brain_key_envs(&s.provider) {
             if let Some(v) = credentials::load(env)? {
@@ -729,6 +796,7 @@ fn command(hwnd: HWND, c: u32) {
         cmd::KEYS => model_form(false),
         cmd::SETTINGS => settings_form(),
         cmd::LOG => open_log(),
+        cmd::UPDATES => check_updates(),
         cmd::LOGIN => report(startup::set(!startup::enabled())),
         cmd::SETUP => model_form(true),
         cmd::QUIT => {
@@ -768,17 +836,169 @@ fn open_log() {
         let _ = std::fs::create_dir_all(&dir);
         dir
     };
-    // SAFETY: opens a file or folder with its usual app.
+    shell_open(target.as_os_str());
+}
+
+/// Open a file, a folder or a web page with its usual app.
+fn shell_open(target: &std::ffi::OsStr) {
+    // SAFETY: ShellExecute with an "open" verb and no parameters.
     unsafe {
         ShellExecuteW(
             None,
             w!("open"),
-            &HSTRING::from(target.as_os_str()),
+            &HSTRING::from(target),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
     }
+}
+
+fn post_done(tx: &Sender<Done>, hwnd: isize, d: Done) {
+    if tx.send(d).is_ok() {
+        // SAFETY: wakes the UI thread; harmless if its window is gone.
+        let _ = unsafe { PostMessageW(Some(hwnd_of(hwnd)), WM_DONE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+// ---- updates ---------------------------------------------------------------
+
+/// "Check for updates": one question to GitHub through the brain, on its
+/// own thread, while a small form says so. Closing it drops the answer.
+fn check_updates() {
+    if raise(with_ui(|ui| ui.updates).flatten()) {
+        return;
+    }
+    let python = match brain_python() {
+        Ok(p) => p,
+        Err(e) => return set_status(&e),
+    };
+    let form = Form::new("Freefall updates")
+        .text("Asking GitHub whether a newer Freefall is out\u{2026}")
+        .button(IDCANCEL, "Cancel");
+    let h = match winforms::open(
+        form,
+        Box::new(|_, _, _| {
+            with_ui(|ui| ui.updates = None);
+            Action::Close
+        }),
+    ) {
+        Ok(h) => h.0 as isize,
+        Err(e) => return set_status(&e),
+    };
+    let Some((tx, hwnd)) = with_ui(|ui| {
+        ui.updates = Some(h);
+        (ui.done_tx.clone(), ui.hwnd.0 as isize)
+    }) else {
+        return;
+    };
+    app_log("update: check asked");
+    std::thread::spawn(move || {
+        let found = updates::check(&python);
+        post_done(&tx, hwnd, Done::UpdateFound(h, python, found));
+    });
+}
+
+fn open_updates_form(form: Form, handler: winforms::Handler) {
+    match winforms::open(form, handler) {
+        Ok(h) => {
+            with_ui(|ui| ui.updates = Some(h.0 as isize));
+        }
+        Err(e) => set_status(&e),
+    }
+}
+
+/// What the check found: an offer to install, or a plain answer.
+fn update_answer(python: Python, found: Check) {
+    let mut links: Vec<(u16, String)> = Vec::new();
+    let form = match found {
+        Check::Available {
+            current,
+            version,
+            notes_url,
+            size,
+        } => return update_form(python, &current, &version, notes_url, size),
+        Check::UpToDate(message) => Form::new("Freefall updates").text(&message).button(forms::IDOK, "OK"),
+        Check::Unavailable { message, releases_url } => {
+            let mut f = Form::new("Freefall updates").text(&message);
+            if let Some(u) = releases_url {
+                f = f.button(id::RELEASES, "Open the releases page");
+                links.push((id::RELEASES, u));
+            }
+            f.button(IDCANCEL, "Close")
+        }
+    };
+    open_updates_form(
+        form,
+        Box::new(move |_, button, _| {
+            if let Some((_, u)) = links.iter().find(|(b, _)| *b == button) {
+                shell_open(std::ffi::OsStr::new(u));
+            }
+            with_ui(|ui| ui.updates = None);
+            Action::Close
+        }),
+    );
+}
+
+/// A newer release: download it, prove it, and hand it to Windows Installer.
+fn update_form(python: Python, current: &str, version: &str, notes_url: Option<String>, size: u64) {
+    let mut form = Form::new("Freefall updates")
+        .text(&format!("Freefall {version} is available. You have {current}."))
+        .text(&format!(
+            "Freefall downloads it from GitHub ({}) and runs it only if it matches the release's signed \
+             manifest. Then Freefall closes and the installer starts; Windows asks you to approve it as \
+             administrator.",
+            app_update::size_words(size)
+        ))
+        .status(id::STATUS, "")
+        .button(id::INSTALL, "Download and install");
+    if notes_url.is_some() {
+        form = form.button(id::NOTES, "What's new");
+    }
+    form = form.button(IDCANCEL, "Not now");
+    open_updates_form(
+        form,
+        Box::new(move |ctx, button, _| match button {
+            id::INSTALL => {
+                let Some((tx, hwnd, dir)) = with_ui(|ui| {
+                    if ui.updating {
+                        return None;
+                    }
+                    ui.updating = true;
+                    Some((ui.done_tx.clone(), ui.hwnd.0 as isize, ui.updates_dir.clone()))
+                })
+                .flatten() else {
+                    return Action::Stay;
+                };
+                ctx.set_status(id::STATUS, "Downloading\u{2026}");
+                app_log("update: download asked");
+                let form = ctx.hwnd().0 as isize;
+                let python = python.clone();
+                std::thread::spawn(move || {
+                    let mut last = None;
+                    let r = updates::download(&python, &dir, |p| {
+                        if last != Some(p) {
+                            last = Some(p);
+                            post_done(&tx, hwnd, Done::UpdateProgress(form, p));
+                        }
+                    });
+                    post_done(&tx, hwnd, Done::UpdateReady(form, r));
+                });
+                Action::Stay
+            }
+            id::NOTES => {
+                if let Some(u) = &notes_url {
+                    shell_open(std::ffi::OsStr::new(u));
+                }
+                Action::Stay
+            }
+            _ => {
+                // A download that runs goes on; what it brings is not run.
+                with_ui(|ui| ui.updates = None);
+                Action::Close
+            }
+        }),
+    );
 }
 
 // ---- forms -----------------------------------------------------------------
@@ -1174,6 +1394,59 @@ fn on_done() {
                 }
                 if matches!(finish_model(choice), Action::Close) {
                     winforms::dismiss(form);
+                }
+            }
+            Done::UpdateFound(form, python, found) => {
+                let form = hwnd_of(form);
+                if !winforms::is_open(form) {
+                    continue; // cancelled: the answer is dropped
+                }
+                winforms::dismiss(form);
+                with_ui(|ui| ui.updates = None);
+                app_log(&match &found {
+                    Check::Available { version, .. } => format!("update: {version} available"),
+                    Check::UpToDate(_) => "update: up to date".into(),
+                    Check::Unavailable { message, .. } => format!("update: none ({message})"),
+                });
+                update_answer(python, found);
+            }
+            Done::UpdateProgress(form, p) => {
+                let form = hwnd_of(form);
+                if winforms::is_open(form) {
+                    winforms::set_text(form, id::STATUS, &format!("Downloading\u{2026} {p}%"));
+                }
+            }
+            Done::UpdateReady(form, r) => {
+                with_ui(|ui| ui.updating = false);
+                let form = hwnd_of(form);
+                let open = winforms::is_open(form);
+                match r {
+                    Err(e) => {
+                        app_log(&format!("update: not run: {e}"));
+                        if open {
+                            winforms::set_text(form, id::STATUS, &e);
+                        }
+                    }
+                    Ok(d) if !open => app_log(&format!("update: {} verified, not run (closed)", d.version)),
+                    Ok(d) => {
+                        winforms::set_text(form, id::STATUS, "Verified. Starting the installer\u{2026}");
+                        match updates::install(&d.path) {
+                            Ok(()) => {
+                                app_log(&format!("update: installer started for {}", d.version));
+                                winforms::dismiss(form);
+                                // Freefall closes, and its brain with it, so the
+                                // installer can replace their files.
+                                if let Some(h) = with_ui(|ui| ui.hwnd) {
+                                    // SAFETY: our own window; WM_DESTROY ends the message loop.
+                                    let _ = unsafe { DestroyWindow(h) };
+                                }
+                            }
+                            Err(e) => {
+                                app_log(&format!("update: {e}"));
+                                winforms::set_text(form, id::STATUS, &e);
+                            }
+                        }
+                    }
                 }
             }
         }

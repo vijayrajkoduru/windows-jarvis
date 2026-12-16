@@ -141,18 +141,36 @@ in the menu bar. It has no console window.
   running, Esc is yours: it does not restart anything.
 - **The menu** (right click): Ask, Stop, Mode (Dry run, Background, Guide,
   Drive), what Freefall may see (whole screen or one app: Private mode),
-  Speak replies aloud, Model and keys, Settings, the brain's log, Start when
-  I sign in (the user's own Run key, no administrator rights), Run setup
-  again, Quit. Drive mode asks once, with the word `drive` typed in a form.
+  Speak replies aloud, Model and keys, Settings, the brain's log, Check for
+  updates, Start when I sign in (the user's own Run key, no administrator
+  rights), Run setup again, Quit. Drive mode asks once, with the word `drive` typed in a form.
   The Demo model offers only Dry run and Guide.
 - **One app per user:** starting it again opens the ask box in the running one.
 - **A lost brain** is tried again at 0.5, 1, 2, 4 and 8 s, then the menu offers
   "Try connecting again". With nothing to do for 5 s the screen capture
   closes, and Windows' yellow border with it, until the next request.
+- **Updates,** only when asked ("Check for updates"). The brain asks GitHub
+  once (`freefall update check`); an offered release is downloaded only after
+  "Download and install" (`freefall update download`). The brain checks the
+  release's manifest against the Ed25519 key shipped in this build, never
+  goes back a version, and keeps the installer only when its size and SHA-256
+  match the manifest. The app then runs only an `.msi` the brain kept in
+  `%LOCALAPPDATA%\Freefall\Updates` under the manifest's name. If the manifest
+  names a publisher, the installer's Authenticode signature must also be valid
+  and made by exactly that publisher (WinVerifyTrust, the whole chain checked
+  for revocation). The app then starts Windows Installer and quits, with its
+  brain, so their files can be replaced; the installer's last page starts it
+  again. Links it opens are GitHub pages over HTTPS only. This build ships no
+  update key (`src/freefall/update_keys.json` is empty), so for now the check
+  says that and offers the releases page.
+- **Signing out, shutting down, or an installer that needs its files**
+  (Restart Manager) ends the session and the brain first. An installer that
+  closed the app starts it again afterwards.
 
 Settings are in `%APPDATA%\Freefall\settings.json`. The app's manifest
 (`app.manifest`, embedded by `build.rs`) gives its forms the Windows 10/11 look
 and sharp text on every monitor.
+
 ## Tests
 
 ```
@@ -185,44 +203,59 @@ reconnecting, push to talk, Esc twice with nothing running, the idle capture
 pause) is tested on any OS with a scripted brain (`core/tests/app_fake.rs`);
 starting, restarting and stopping the real brain is `tests/brain_supervisor.rs`.
 
-## What has never run on real Windows
+`tests/update_windows.rs` runs the app's update code against a fake GitHub
+on 127.0.0.1 (`tests/fake_github.py`) with a key made for the run: the real
+brain finds a newer release and downloads it (an empty, unsigned MSI), and
+the download is refused, leaving no file, once the served installer changes.
+Nothing is installed. It needs `FREEFALL_PYTHON`.
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+## What has run on real Windows
+
+On a Windows 11 desktop: every unit test; from `tests/e2e_windows.rs`, the
+full-screen capture and drive mode's held keys and refused off-target click;
+the system voice from `tests/voice_windows.rs`; `tests/forms_windows.rs`;
+`tests/update_windows.rs`; and the tray app with the real brain (setup, a
+task, quit). The MSI was built with WiX and its tables checked.
+
+Not yet: the whole of `tests/e2e_windows.rs` in one run, and installing and
+removing the MSI (`packaging/check-msi.ps1` needs administrator rights on a
+clean machine; the `msi` CI job runs it).
 
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
-embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry.
+the tray app and the terminal client in `bin\` (added to PATH), the
+python.org Windows embeddable Python in `brain\python\` (version and SHA-256
+pinned in the script), the brain and its dependencies next to it, and two
+launchers for a terminal: `freefall-brain.cmd` starts the brain on loopback,
+`freefall.cmd` asks for tasks.
 
 - **What a user sees.** The installer shows the license, its progress and a
-  last page that says where Freefall was installed and that it is in the
-  Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
+  last page that says where Freefall was installed, with "Start Freefall now"
+  ticked (WiX's UI and Util extensions, pinned to the WiX version; the app
+  starts as the user, never elevated). The Start menu entry "Freefall" (all
+  users) starts the tray app, which starts the brain itself. Apps and features
+  lists Freefall with links to the project and its issues, and removes it;
+  removing it also deletes the remover's "Start when I sign in" entry (the
+  app runs once as that user with `--forget-sign-in`), and an upgrade keeps
+  it.
+- **For a terminal,** `freefall.cmd` first says that it plans each task and
+  shows what it would do, and does not click or type. It starts the brain in
+  its own minimized window through
   `freefall-brain.cmd`, unless a brain already answers. It waits up to a
   minute for the connection check to pass (`freefall-windows --fake` with no
   task: fake backends, so the check installs no input hooks and captures no
   screen), then asks for tasks and runs each one with `freefall-windows` in
-  dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
-  the build writes them with CRLF line ends. Apps and features lists Freefall
-  with links to the project and its issues, and removes it.
+  dry-run. `cmd.exe` runs both launchers; the build writes them with CRLF
+  line ends.
 - **Install check.** The `msi` CI job and the release job run
   `packaging/check-msi.ps1` on the runner after the build. It installs the
   MSI silently and checks the Apps and features entry (name, version,
-  publisher, uninstall command), the Start menu entry and its target, the
-  installed files, and that the installed brain imports. Then it uninstalls
-  and checks that the entry, the Start menu entry and the folder are gone.
+  publisher, uninstall command), the Start menu entry and its target (the
+  tray app), the installed files, and that the installed brain imports. Then
+  it sets this user's sign-in entry as the tray app does, uninstalls, and
+  checks that the entry, the Start menu entry, the folder and the sign-in
+  entry are gone.
 
 - **Signed Python.** Windows Smart App Control, which runs only signed or
   reputable code, blocked the unsigned `_asyncio.pyd` and `_overlapped.pyd` of
@@ -258,13 +291,13 @@ to start it on loopback, and `freefall.cmd`, the Start menu entry.
   headers and the other extension modules are left out. The build, and the
   install check on the installed copy, import these modules and fail if they
   do not load.
-- **Still unsigned:** the client and the compiled parts of some dependency
+- **Still unsigned:** the two programs and the compiled parts of some dependency
   wheels (cffi, cryptography, msgpack, pillow, pydantic-core, pywin32,
   rpds-py, websockets). The build prints them; Smart App Control judges those
   by reputation.
 - **Isolated brain:** `freefall-brain.cmd` runs `python.exe -I -B`, so user
   site-packages, `PYTHONPATH` and `PYTHONUSERBASE` cannot load code into it.
-- **No build-machine paths:** the client is built with `--remap-path-prefix`
+- **No build-machine paths:** the two programs are built with `--remap-path-prefix`
   for the checkout and the cargo home, pip installs with `--no-compile`,
   `direct_url.json` and the console-script launchers are removed, byte-code is
   compiled once with
