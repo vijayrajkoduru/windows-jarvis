@@ -286,10 +286,131 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
+        ..freefall_client_core::runner::RunHooks::fake()
     };
     let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
     assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{out:?}");
     assert!(!out.iter().any(|l| l.contains("timed out")), "{out:?}");
+}
+
+/// A voice run's hooks: Ctrl+Space goes down on the `start`th talk poll and
+/// up on the `end`th; the user presses Esc twice on the `esc`th input poll.
+fn voice_hooks(
+    start: u32,
+    end: u32,
+    esc: Option<u32>,
+) -> (
+    freefall_client_core::runner::RunHooks,
+    fakes::FakeMic,
+    fakes::FakeSpeaker,
+) {
+    use freefall_client_core::runner::{RunHooks, VoiceHooks};
+    use freefall_client_core::voice::Talk;
+
+    let mic = fakes::FakeMic::default();
+    let speaker = fakes::FakeSpeaker::default();
+    let mut talk_polls = 0;
+    let mut input_polls = 0;
+    let key = |t| freefall_client_core::safety::UserEvent {
+        kind: freefall_client_core::safety::UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    let hooks = RunHooks {
+        user_events: Box::new(move || {
+            input_polls += 1;
+            if Some(input_polls) == esc {
+                vec![key(1.0), key(1.3)]
+            } else {
+                vec![]
+            }
+        }),
+        voice: Some(VoiceHooks {
+            talk: Box::new(move || {
+                talk_polls += 1;
+                match talk_polls {
+                    n if n == start => vec![Talk::Start],
+                    n if n == end => vec![Talk::End],
+                    _ => vec![],
+                }
+            }),
+            mic: Box::new(mic.clone()),
+        }),
+        speaker: Some(Box::new(speaker.clone())),
+        ..RunHooks::fake()
+    };
+    (hooks, mic, speaker)
+}
+
+fn voice_args(url: &str, seconds: &str) -> freefall_client_core::runner::Args {
+    let args: Vec<String> = ["--fake", "--brain", url, "--voice", "--speak", "--seconds", seconds]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    freefall_client_core::runner::parse_args(&args).unwrap()
+}
+
+#[test]
+fn a_voice_run_sends_what_was_said_and_reads_the_reply_aloud() {
+    use freefall_client_core::runner::{TALK_HINT, run_with};
+
+    // The fake brain transcribes any audio as "search" (stt fake:search)
+    // and plans it with the scripted demo, in dry-run.
+    let Some(b) = brain() else { return };
+    let (hooks, mic, speaker) = voice_hooks(3, 15, None);
+    let out = run_with(
+        "freefall-test/0.1",
+        &voice_args(&b.url, "8"),
+        fakes::backends(None).0,
+        hooks,
+    )
+    .unwrap();
+    assert_eq!(out[1], TALK_HINT, "{out:?}");
+    let listening = out.iter().position(|l| l == "listening").expect("listening");
+    let sent = out.iter().position(|l| l == "sent").expect("sent");
+    assert!(listening < sent, "{out:?}");
+    assert!(out.iter().any(|l| l == "task done: search"), "{out:?}");
+    assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
+
+    // The microphone recorded only between the talk keys, and is off.
+    let log = mic.log.borrow();
+    assert_eq!(log.first(), Some(&"start"), "{log:?}");
+    assert_eq!(log.iter().filter(|l| **l == "start").count(), 1);
+    assert_eq!(log.iter().filter(|l| **l == "stop").count(), 1);
+    assert!(!*mic.recording.borrow());
+    // Talking silenced the voice first; the reply was read aloud after.
+    let spoken = speaker.log.borrow();
+    assert_eq!(spoken.first().map(String::as_str), Some("stop"), "{spoken:?}");
+    assert!(spoken.iter().any(|l| l.starts_with("speak: ")), "{spoken:?}");
+}
+
+#[test]
+fn esc_twice_while_talking_ends_the_run_and_turns_the_microphone_off() {
+    use freefall_client_core::runner::run_with;
+
+    let Some(b) = brain() else { return };
+    // Talking from the 2nd talk poll, never let go of; Esc twice on the 6th input poll.
+    let (hooks, mic, speaker) = voice_hooks(2, u32::MAX, Some(6));
+    let start = Instant::now();
+    let out = run_with(
+        "freefall-test/0.1",
+        &voice_args(&b.url, "30"),
+        fakes::backends(None).0,
+        hooks,
+    )
+    .unwrap();
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{out:?}");
+    assert!(
+        !out.iter().any(|l| l == "sent"),
+        "nothing was sent after the stop: {out:?}"
+    );
+    assert!(
+        !*mic.recording.borrow(),
+        "the microphone is off: {:?}",
+        mic.log.borrow()
+    );
+    assert_eq!(speaker.log.borrow().last().map(String::as_str), Some("stop"));
 }
 
 #[test]

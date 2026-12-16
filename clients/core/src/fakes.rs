@@ -224,3 +224,58 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         handles,
     )
 }
+
+/// A microphone that hears a 440 Hz tone, 100 ms per `take` while it
+/// records. `log` says what was asked of it: "start", "take", "stop".
+#[derive(Default, Clone)]
+pub struct FakeMic {
+    pub log: Rc<RefCell<Vec<&'static str>>>,
+    pub recording: Rc<RefCell<bool>>,
+}
+
+impl FakeMic {
+    fn tone() -> Vec<i16> {
+        (0..crate::voice::FRAME_SAMPLES)
+            .map(|i| ((i as f32 * 440.0 * std::f32::consts::TAU / crate::voice::RATE as f32).sin() * 8000.0) as i16)
+            .collect()
+    }
+}
+
+impl crate::voice::Microphone for FakeMic {
+    fn start(&mut self) -> Result<(), String> {
+        self.log.borrow_mut().push("start");
+        *self.recording.borrow_mut() = true;
+        Ok(())
+    }
+
+    fn take(&mut self) -> Result<Vec<i16>, String> {
+        self.log.borrow_mut().push("take");
+        Ok(if *self.recording.borrow() {
+            Self::tone()
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn stop(&mut self) -> Result<Vec<i16>, String> {
+        self.log.borrow_mut().push("stop");
+        *self.recording.borrow_mut() = false;
+        Ok(Self::tone())
+    }
+}
+
+/// Spoken replies, written down: "speak: <line>" and "stop".
+#[derive(Default, Clone)]
+pub struct FakeSpeaker {
+    pub log: Rc<RefCell<Vec<String>>>,
+}
+
+impl crate::voice::Speaker for FakeSpeaker {
+    fn speak(&mut self, text: &str) {
+        self.log.borrow_mut().push(format!("speak: {text}"));
+    }
+
+    fn stop(&mut self) {
+        self.log.borrow_mut().push("stop".into());
+    }
+}

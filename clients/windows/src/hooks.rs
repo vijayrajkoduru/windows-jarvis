@@ -10,6 +10,7 @@
 //! window messages that never pass through these hooks.
 
 use freefall_client_core::safety::{UserEvent, UserEventKind};
+use freefall_client_core::voice::TalkKey;
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -84,6 +85,33 @@ pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent>
     })
 }
 
+pub const VK_SPACE: u32 = 0x20;
+pub const VK_CONTROL: u32 = 0x11;
+pub const VK_LCONTROL: u32 = 0xA2;
+pub const VK_RCONTROL: u32 = 0xA3;
+
+/// A keyboard hook event for the talk keys (hold Ctrl+Space): the key and
+/// whether it went down. None for the agent's own tagged input, which never
+/// starts or ends talking, and for anything that is not a key press or release.
+pub fn talk_key(wparam: u32, vk: u32, extra: usize) -> Option<(TalkKey, bool)> {
+    if extra as i64 == freefall_client_core::safety::EVENT_TAG {
+        return None;
+    }
+    let down = match wparam {
+        WM_KEYDOWN | WM_SYSKEYDOWN => true,
+        WM_KEYUP | WM_SYSKEYUP => false,
+        _ => return None,
+    };
+    let key = match vk {
+        // Low-level hooks report left and right; another program's input may say just "Ctrl".
+        VK_LCONTROL | VK_CONTROL => TalkKey::LeftCtrl,
+        VK_RCONTROL => TalkKey::RightCtrl,
+        VK_SPACE => TalkKey::Space,
+        _ => TalkKey::Other,
+    };
+    Some((key, down))
+}
+
 /// MSLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
 pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
     let kind = match wparam {
@@ -118,6 +146,26 @@ mod tests {
         assert_eq!(a.observe(ours(0.0), true), Decision::Ignore);
         assert_eq!(a.observe(ours(0.1), true), Decision::Ignore);
         assert!(!a.kill.stopped());
+    }
+
+    #[test]
+    fn the_users_ctrl_space_talks_and_the_agents_never_does() {
+        use freefall_client_core::voice::{Talk, TalkKeys};
+
+        let mut talk = TalkKeys::default();
+        let mut feed = |wparam, vk, extra| talk_key(wparam, vk, extra).and_then(|(k, down)| talk.key(k, down));
+        assert_eq!(feed(WM_KEYDOWN, VK_LCONTROL, 0), None);
+        assert_eq!(feed(WM_KEYDOWN, VK_SPACE, 0), Some(Talk::Start));
+        assert_eq!(feed(WM_KEYUP, VK_SPACE, 0), Some(Talk::End));
+        // Alt Gr and Alt chords come as SYSKEY messages: still keys.
+        assert_eq!(feed(WM_SYSKEYDOWN, VK_SPACE, 0), Some(Talk::Start));
+        assert_eq!(feed(WM_SYSKEYUP, VK_LCONTROL, 0), Some(Talk::End));
+        // The agent's own Ctrl+Space (drive mode, tagged) is not the user talking.
+        assert_eq!(talk_key(WM_KEYDOWN, VK_SPACE, EXTRA_INFO), None);
+        assert_eq!(talk_key(WM_KEYDOWN, VK_RCONTROL, 0), Some((TalkKey::RightCtrl, true)));
+        assert_eq!(talk_key(WM_KEYDOWN, VK_CONTROL, 0), Some((TalkKey::LeftCtrl, true)));
+        assert_eq!(talk_key(WM_KEYDOWN, 0x41, 0), Some((TalkKey::Other, true)));
+        assert_eq!(talk_key(WM_MOUSEMOVE, VK_SPACE, 0), None);
     }
 
     #[test]

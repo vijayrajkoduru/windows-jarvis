@@ -5,7 +5,7 @@ backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
 ```
-freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..." | --voice] [--speak]
                  [--mode dry-run|background|guide|drive] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
@@ -45,6 +45,10 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause (one burst lost and repeated characters in Windows 11 Notepad, public #939), shorter for lines over 801 characters so all pauses of a line stay within 12 s (6 ms at the 2,000-character cap); before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
+| Ctrl+C, closing the console | `SetConsoleCtrlHandler`: the first Ctrl+C or Ctrl+Break stops the run as Esc twice does (held keys let go of, microphone off); a second one ends the process; closing the console window waits half a second for held keys to be let go of | `win/monitor.rs` (`console_ctrl`) |
+| Push to talk | the keyboard hook sees Ctrl+Space (either Ctrl) held, the agent's own tagged keys never count; after 300 ms the keys' real state (`GetAsyncKeyState`) is checked too, so a release the hooks missed still ends the talk | core `voice::TalkKeys`; `hooks.rs` (`talk_key`) |
+| Microphone | WASAPI shared mode on the default recording device, started only while you talk (Windows shows its microphone indicator only then); float32 or PCM16 mix formats, downmixed and resampled to PCM16 24 kHz mono | core `voice::Converter`; `win/mic.rs` (`sample_type`) |
+| Spoken replies | SAPI `ISpVoice`, the system voice, on this computer; replies are plain text (`SPF_IS_NOT_XML`), so a reply cannot change the voice or play a file; talking or Esc twice silences it | core `runner.rs`; `win/speech.rs` |
 
 Esc twice stops the session in every mode. Takeover (user input interrupting
 the agent) applies while commands run or the agent holds a key or button,
@@ -66,6 +70,19 @@ to the app that started it, or to any client when your Freefall config
 (`~/.config/freefall/config.toml`, which a cloned repo's config cannot
 change) has `drive_allowed = true`. A brain that does not allow it closes
 the session at once and the client says where to allow it.
+
+Voice, as on the Mac: with `--voice`, hold Ctrl+Space, say the task, let go.
+What you said goes to the brain, which turns it into text with its
+speech-to-text (`stt` in your Freefall config; OpenAI's by default, which
+needs an OpenAI key) and runs it. Talk
+again for the next task; Esc twice ends the run. One talk is at most two
+minutes. The microphone is opened when the run starts, so a missing or
+blocked one is said at once (Settings > Privacy & security > Microphone >
+"Let desktop apps access your microphone"), and records only while the keys
+are held. Ctrl+Space also reaches the app in front, as the hooks never
+swallow keys. With `--speak`, the brain's replies are read aloud by the
+Windows system voice (Settings > Time & language > Speech); talking again
+or Esc twice cuts it off. `--voice` and `--text` cannot be used together.
 
 On a real Windows 11 desktop so far: keys the agent holds are left out of the
 modifier guard and let go of, and a drive point outside the target is
@@ -101,6 +118,13 @@ UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
+
+`tests/voice_windows.rs` records from the real microphone for under a second
+and says one line aloud, so it runs only with `FREEFALL_WINDOWS_AUDIO=1`: the
+microphone gives 24 kHz mono only while started, and the system voice stops
+at once and reads markup as text. The voice run itself (talk keys, audio
+frames, the brain's reply, Esc twice while talking) is tested on any OS with
+a fake microphone and speaker against the real brain (`core/tests/brain_e2e.rs`).
 
 ## What has never run on real Windows
 

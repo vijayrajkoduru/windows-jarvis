@@ -46,8 +46,14 @@ pub fn disclosure(a: &Args) -> String {
         Mode::Drive => " It moves your mouse and types on your keyboard (drive mode).",
         _ => "",
     };
+    let listening = if a.voice {
+        " The microphone records only while you hold Ctrl+Space, and what it hears goes to the brain \
+         for its speech-to-text."
+    } else {
+        ""
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends.{acting} \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{acting}{listening} \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
@@ -91,15 +97,37 @@ pub fn main() -> i32 {
 
 #[cfg(windows)]
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    use std::rc::Rc;
+
     win::init()?;
+    win::monitor::catch_ctrl_c();
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == Mode::Background)?;
-    let monitor = win::monitor::Monitor::start()?;
+    let mut monitor = win::monitor::Monitor::start()?;
+    // Opened before anything connects: a missing microphone or voice is said at once.
+    let voice = if a.voice {
+        monitor.listen_for_talk()?;
+        Some(win::mic::WinMic::open()?)
+    } else {
+        None
+    };
+    let speaker: Option<Box<dyn freefall_client_core::voice::Speaker>> = if a.speak {
+        Some(Box::new(win::speech::WinSpeech::open()?))
+    } else {
+        None
+    };
+    // The session owns the monitor; the hooks come off when it ends.
+    let monitor = Rc::new(monitor);
+    let talk_monitor = Rc::clone(&monitor);
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
-        // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        voice: voice.map(|mic| runner::VoiceHooks {
+            talk: Box::new(move || talk_monitor.drain_talk()),
+            mic: Box::new(mic),
+        }),
+        speaker,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -109,6 +137,8 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        voice: None,
+        speaker: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -131,6 +161,9 @@ mod tests {
         assert!(!disclosure(&private).contains("drive mode"));
         let drive = runner::parse_args_with_drive(&["--mode".to_string(), "drive".to_string()]).unwrap();
         assert!(disclosure(&drive).contains("moves your mouse and types on your keyboard (drive mode)"));
+        assert!(!disclosure(&drive).contains("microphone"));
+        let voice = runner::parse_args(&["--voice".to_string()]).unwrap();
+        assert!(disclosure(&voice).contains("microphone records only while you hold Ctrl+Space"));
     }
 
     #[test]

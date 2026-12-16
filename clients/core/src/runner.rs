@@ -18,6 +18,7 @@ use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
+use crate::voice::{MAX_TALK_S, Microphone, Speaker, Talk};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -30,6 +31,11 @@ pub struct Args {
     /// The user allowed drive mode for this run ([`ask_drive_consent`]).
     /// Never set from the command line.
     pub drive_consent: bool,
+    /// `--voice`: hold Ctrl+Space to talk, request after request, until Esc
+    /// twice (or `--seconds`, when given).
+    pub voice: bool,
+    /// `--speak`: read `say` lines aloud with the system voice.
+    pub speak: bool,
 }
 
 /// The arguments of a client that has no drive consent step: `--mode drive`
@@ -54,7 +60,10 @@ fn parse(args: &[String], drive_asks: bool) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         drive_consent: false,
+        voice: false,
+        speak: false,
     };
+    let mut seconds_given = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -63,8 +72,13 @@ fn parse(args: &[String], drive_asks: bool) -> Result<Args, String> {
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
-            "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--seconds" => {
+                a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?;
+                seconds_given = true;
+            }
             "--fake" => a.fake = true,
+            "--voice" => a.voice = true,
+            "--speak" => a.speak = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -81,11 +95,17 @@ fn parse(args: &[String], drive_asks: bool) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
+    if a.voice && a.text.is_some() {
+        return Err("--voice and --text: pick one (with --voice you say the requests)".into());
+    }
+    if a.voice && !seconds_given {
+        a.seconds = u64::MAX; // a voice run lasts until Esc twice
+    }
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --voice] [--speak] \
+                         [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
 
 /// What drive mode does, shown before the user is asked to allow it.
 pub const DRIVE_NOTICE: &str = "\
@@ -175,8 +195,8 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     }))
 }
 
-/// What an OS binary adds to [`run`]: the real Private-mode target and the
-/// user-input monitor (low-level hooks on Windows).
+/// What an OS binary adds to [`run`]: the real Private-mode target, the
+/// user-input monitor (low-level hooks on Windows), and the voice.
 pub struct RunHooks {
     /// The app instance `--private NAME` binds to.
     pub target: TargetBinding,
@@ -184,17 +204,34 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// Push to talk (`--voice`); None in a client without it.
+    pub voice: Option<VoiceHooks>,
+    /// Spoken replies (`--speak`); None in a client without a voice.
+    pub speaker: Option<Box<dyn Speaker>>,
+}
+
+/// The talk keys and the microphone of a `--voice` run.
+pub struct VoiceHooks {
+    /// Talk changes since the last call (hold Ctrl+Space).
+    pub talk: Box<dyn FnMut() -> Vec<Talk>>,
+    pub mic: Box<dyn Microphone>,
 }
 
 impl RunHooks {
-    /// The hooks of a `--fake` run: the fake target and no user input.
+    /// The hooks of a `--fake` run: the fake target, no user input, no voice.
     pub fn fake() -> Self {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            voice: None,
+            speaker: None,
         }
     }
 }
+
+/// Said once when a voice run starts.
+pub const TALK_HINT: &str = "Hold Ctrl+Space and talk; let go to send. Ctrl+Space also reaches the app in front. \
+                             Esc twice stops everything.";
 
 /// Connect, send one request, answer the brain until the task ends or time is up.
 /// A timeout or a task the brain stopped is an error; its lines are dropped
@@ -226,6 +263,22 @@ pub fn run_with_output(
     if a.mode == Mode::Drive && !a.drive_consent {
         return Err("drive mode needs your consent first".into());
     }
+    let RunHooks {
+        target,
+        user_events,
+        voice,
+        mut speaker,
+    } = hooks;
+    let mut voice = match (a.voice, voice) {
+        (true, None) => return Err("--voice needs a microphone and talk keys, which this client does not have".into()),
+        (true, voice) => voice,
+        (false, _) => None,
+    };
+    if !a.speak {
+        speaker = None;
+    } else if speaker.is_none() {
+        return Err("--speak needs a system voice, which this client does not have".into());
+    }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     cfg.drive_consent = a.mode == Mode::Drive && a.drive_consent;
@@ -235,7 +288,7 @@ pub fn run_with_output(
             match backends.capture.displays().as_slice() {
                 [] => return Err("no display".into()),
                 [only] => only.id,
-                displays => private_display(hooks.target, displays, &backends.capture.windows())
+                displays => private_display(target, displays, &backends.capture.windows())
                     .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
             }
         } else {
@@ -243,13 +296,13 @@ pub fn run_with_output(
         };
         cfg.scope = CaptureScope::Private {
             display,
-            binding: hooks.target,
+            binding: target,
             name: name.clone(),
         };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
-    c.set_user_monitor(hooks.user_events);
+    c.set_user_monitor(user_events);
     let created = c.start(Duration::from_secs(5)).map_err(|e| match a.mode {
         // The brain closes a drive session it will not allow at once.
         Mode::Drive => format!("{e}: {DRIVE_REFUSED_HINT}"),
@@ -257,27 +310,45 @@ pub fn run_with_output(
     })?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
-    let outcome = match &a.text {
-        None => Ok(()), // a connection check
-        Some(text) => {
+    let mut shown = Shown::default();
+    let start = Instant::now();
+    let budget = Duration::from_secs(a.seconds);
+    let outcome = match (&a.text, voice.as_mut()) {
+        (Some(text), _) => {
             c.send_text(text)?;
-            let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+            wait_for_task(&mut c, budget, || start.elapsed(), &mut speaker)
         }
+        (None, Some(voice)) => {
+            let mut talking = false;
+            let outcome = voice_loop(
+                &mut c,
+                voice,
+                &mut speaker,
+                &mut talking,
+                budget,
+                || start.elapsed(),
+                &mut output,
+                &mut shown,
+            );
+            if talking {
+                // Never leave the microphone on; nothing more is sent.
+                let _ = voice.mic.stop();
+            }
+            outcome
+        }
+        (None, None) => Ok(()), // a connection check
     };
+    if let Some(s) = speaker.as_mut() {
+        if c.stopped() {
+            s.stop();
+        } else {
+            s.finish(); // let the last reply be heard before the run ends
+        }
+    }
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
-    for r in &c.results {
-        output(result_row(r, c.command_lines.get(&r.cmd_id)));
-    }
-    for s in &c.said {
-        output(format!("say: {s}"));
-    }
-    // A refusal is the run's own error (stderr); every other error is a line.
-    for e in c.errors.iter().filter(|e| !REFUSED.contains(&e.code.as_str())) {
-        output(format!("brain error {}: {}", e.code, e.message));
-    }
+    show_new(&c, &mut shown, &mut output);
     if c.stopped() {
         output("stopped: Esc pressed twice".into());
     }
@@ -285,6 +356,130 @@ pub fn run_with_output(
         output(format!("released: {}", released.join(", ")));
     }
     outcome
+}
+
+/// How many results, replies and errors are already printed.
+#[derive(Default)]
+struct Shown {
+    results: usize,
+    said: usize,
+    errors: usize,
+}
+
+/// Print what came since the last call: command results, `say` lines and
+/// brain errors. A refusal is the run's own error (stderr), not a line.
+fn show_new<T: Transport>(c: &Client<T>, shown: &mut Shown, output: &mut impl FnMut(String)) {
+    for r in &c.results[shown.results..] {
+        output(result_row(r, c.command_lines.get(&r.cmd_id)));
+    }
+    shown.results = c.results.len();
+    for s in &c.said[shown.said..] {
+        output(format!("say: {s}"));
+    }
+    shown.said = c.said.len();
+    for e in c.errors[shown.errors..]
+        .iter()
+        .filter(|e| !REFUSED.contains(&e.code.as_str()))
+    {
+        output(format!("brain error {}: {}", e.code, e.message));
+    }
+    shown.errors = c.errors.len();
+}
+
+/// Speak the `say` lines that came since the last call.
+fn speak_new<T: Transport>(c: &Client<T>, speaker: &mut Option<Box<dyn Speaker>>, spoken: &mut usize) {
+    if let Some(s) = speaker.as_mut() {
+        for line in &c.said[*spoken..] {
+            s.speak(line);
+        }
+    }
+    *spoken = c.said.len();
+}
+
+/// The send of one push to talk: the rest of the audio, then the end.
+fn send_utterance<T: Transport>(c: &mut Client<T>, voice: &mut VoiceHooks) -> Result<(), String> {
+    let rest = voice.mic.stop()?;
+    c.send_audio(&rest)?;
+    c.end_audio()
+}
+
+/// `--voice`: request after request, each said with Ctrl+Space held, until
+/// Esc twice or `budget`. Lines are printed as they come. A request the brain
+/// refuses (no key, dry-run only) ends the run, as with `--text`. `talking`
+/// says whether the microphone is still recording when it returns.
+#[allow(clippy::too_many_arguments)]
+fn voice_loop<T: Transport>(
+    c: &mut Client<T>,
+    voice: &mut VoiceHooks,
+    speaker: &mut Option<Box<dyn Speaker>>,
+    talking: &mut bool,
+    budget: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+    output: &mut impl FnMut(String),
+    shown: &mut Shown,
+) -> Result<(), String> {
+    output(TALK_HINT.into());
+    let mut spoken = c.said.len();
+    let mut since = Duration::ZERO;
+    let mut last_frame = elapsed();
+    loop {
+        let now = elapsed();
+        if now >= budget {
+            return Ok(());
+        }
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(());
+        }
+        for t in (voice.talk)() {
+            match t {
+                Talk::Start if !*talking => {
+                    if let Some(s) = speaker.as_mut() {
+                        s.stop(); // talking silences the reply
+                    }
+                    voice.mic.start()?;
+                    *talking = true;
+                    since = now;
+                    output("listening".into());
+                }
+                Talk::End if *talking => {
+                    *talking = false;
+                    send_utterance(c, voice)?;
+                    output("sent".into());
+                }
+                _ => {}
+            }
+        }
+        if *talking {
+            let pcm = voice.mic.take()?;
+            c.send_audio(&pcm)?;
+            if now.saturating_sub(since) > Duration::from_secs(MAX_TALK_S + 1) {
+                // The brain says it was too long; the microphone goes off now.
+                *talking = false;
+                send_utterance(c, voice)?;
+            }
+        }
+        let wait = Duration::from_millis(if *talking { 20 } else { 100 });
+        let event = c.pump(budget.saturating_sub(elapsed()).min(wait))?;
+        show_new(c, shown, output);
+        speak_new(c, speaker, &mut spoken);
+        match event {
+            Some(BrainEvent::Error(e)) if REFUSED.contains(&e.code.as_str()) => {
+                return Err(format!("the brain refused the request ({}): {}", e.code, e.message));
+            }
+            Some(BrainEvent::TaskUpdated(t)) if matches!(t.state.as_str(), "done" | "stopped") => {
+                output(format!("task {}: {}", t.state, t.title));
+            }
+            _ => {}
+        }
+        if c.stopped() {
+            return Ok(());
+        }
+        if elapsed().saturating_sub(last_frame) >= Duration::from_secs(1) {
+            c.capture_once()?;
+            last_frame = elapsed();
+        }
+    }
 }
 
 /// Brain error codes that mean the request never became a task (no API key
@@ -326,10 +521,12 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    speaker: &mut Option<Box<dyn Speaker>>,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     // Only errors that came after the request explain how it ended.
     let earlier = c.errors.len();
+    let mut spoken = c.said.len();
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -340,6 +537,7 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        speak_new(c, speaker, &mut spoken);
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -411,7 +609,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), &mut None);
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -463,7 +661,7 @@ mod tests {
                 "No key for Anthropic. Add it in Settings > Models, or set ANTHROPIC_API_KEY.",
             );
             // A budget the test would never wait out: the refusal ends it.
-            let outcome = wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO);
+            let outcome = wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO, &mut None);
             assert_eq!(
                 outcome,
                 Err(format!(
@@ -480,7 +678,7 @@ mod tests {
         c.pump(Duration::from_millis(100)).unwrap();
         task_state(&mut brain, 3, "stopped");
         assert_eq!(
-            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO),
+            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO, &mut None),
             Err("task stopped".into())
         );
 
@@ -489,7 +687,7 @@ mod tests {
         brain_error(&mut brain, 3, "timeout", "Task exceeded its time limit");
         task_state(&mut brain, 4, "stopped");
         assert_eq!(
-            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO),
+            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO, &mut None),
             Err("task stopped (timeout): Task exceeded its time limit".into())
         );
         // A non-refusal error does not end the wait by itself.
@@ -497,7 +695,7 @@ mod tests {
         brain_error(&mut brain, 2, "audio_busy", "Still transcribing, try again");
         task_state(&mut brain, 3, "done");
         assert_eq!(
-            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO),
+            wait_for_task(&mut c, Duration::from_secs(3600), || Duration::ZERO, &mut None),
             Ok(())
         );
     }
@@ -573,6 +771,29 @@ mod tests {
         let (piped, shown) = ask(false, "drive\n");
         assert!(piped.unwrap_err().contains("cannot be allowed from a script or a pipe"));
         assert!(shown.is_empty(), "nothing asked: {shown}");
+    }
+
+    #[test]
+    fn voice_runs_until_esc_twice_and_needs_a_microphone() {
+        let a = parse_args(&s(&["--fake", "--voice"])).unwrap();
+        assert!(a.voice && !a.speak);
+        assert_eq!(a.seconds, u64::MAX, "until Esc twice");
+        let a = parse_args(&s(&["--voice", "--seconds", "60", "--speak"])).unwrap();
+        assert_eq!((a.seconds, a.speak), (60, true));
+        assert!(parse_args(&s(&["--voice", "--text", "hi"])).is_err());
+        // A client without a microphone or a voice refuses before it connects.
+        let refused = run(
+            "test",
+            &parse_args(&s(&["--fake", "--voice"])).unwrap(),
+            fakes::backends(None).0,
+        );
+        assert!(refused.unwrap_err().contains("needs a microphone"));
+        let refused = run(
+            "test",
+            &parse_args(&s(&["--fake", "--speak"])).unwrap(),
+            fakes::backends(None).0,
+        );
+        assert!(refused.unwrap_err().contains("needs a system voice"));
     }
 
     #[test]
