@@ -385,6 +385,12 @@ impl Capture for WinCapture {
         self.refresh_layout();
     }
 
+    /// Closing every stream ends the capture sessions and Windows' yellow
+    /// border with them; the next grab opens them again.
+    fn pause(&mut self) {
+        self.streams.clear();
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         // Per-monitor DPI aware: points are physical pixels on Windows.
         self.monitors

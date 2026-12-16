@@ -32,6 +32,20 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Set only by an app that started the brain itself (FREEFALL_OWNER_TOKEN
+    /// in the brain's environment): the brain then lets this session use the
+    /// user's settings, drive mode included.
+    pub owner_token: Option<OwnerToken>,
+}
+
+/// The brain owner's token. Never printed: Debug shows only that it is set.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OwnerToken(pub String);
+
+impl std::fmt::Debug for OwnerToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnerToken(..)")
+    }
 }
 
 impl ClientConfig {
@@ -43,6 +57,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            owner_token: None,
         }
     }
 }
@@ -91,6 +106,8 @@ pub struct Client<T: Transport> {
     /// The line each command ran (`cmd_id` to line), so a run can show what
     /// was planned and not only the command ids.
     pub command_lines: HashMap<String, String>,
+    /// `confirm.request`s waiting for the user (ConfirmPolicy::Ask only).
+    pub pending_confirms: Vec<ConfirmRequest>,
 }
 
 impl<T: Transport> Client<T> {
@@ -122,6 +139,7 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             errors: Vec::new(),
             command_lines: HashMap::new(),
+            pending_confirms: Vec::new(),
         }
     }
 
@@ -179,6 +197,7 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            owner_token: self.cfg.owner_token.as_ref().map(|t| t.0.clone()),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
@@ -354,15 +373,14 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped {
+                    self.log.push(format!("confirm asked: {}", r.summary));
+                    self.pending_confirms.push(r.clone());
+                } else {
+                    let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                    self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                    self.reply_confirm(&r.confirm_id, approved)?;
+                }
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -648,11 +666,57 @@ impl<T: Transport> Client<T> {
         let scope = match d {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
-            Decision::KillAll => {
-                self.stopped = true;
-                NackScope::Escape
-            }
+            Decision::KillAll => NackScope::Escape,
         };
+        self.interrupt(scope)?;
+        Ok(d)
+    }
+
+    /// The app's Stop button: the same as Esc twice.
+    pub fn user_stop(&mut self) -> Result<(), String> {
+        self.interrupt(NackScope::Escape)
+    }
+
+    /// Answer a `confirm.request` the user was asked about. False when it is
+    /// no longer waiting (answered, or denied by a stop). A stopped session
+    /// never approves.
+    pub fn answer_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<bool, String> {
+        let Some(i) = self.pending_confirms.iter().position(|r| r.confirm_id == confirm_id) else {
+            return Ok(false);
+        };
+        self.pending_confirms.remove(i);
+        self.log
+            .push(format!("confirm {:?} by the user", approved && !self.stopped));
+        self.reply_confirm(confirm_id, approved && !self.stopped)?;
+        Ok(true)
+    }
+
+    fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: confirm_id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// Stop the screen capture until the next frame is taken (an idle app:
+    /// the OS capture indicator goes away). Nothing else changes.
+    pub fn pause_capture(&mut self) {
+        self.b.capture.pause();
+    }
+
+    /// Takeover (UserInput) or a stop (Escape): what is queued never runs,
+    /// held input is let go of, and the brain is told. A stop also answers
+    /// every waiting confirmation no and ends the session for good.
+    fn interrupt(&mut self, scope: NackScope) -> Result<(), String> {
+        if scope == NackScope::Escape {
+            self.stopped = true;
+            for r in std::mem::take(&mut self.pending_confirms) {
+                self.reply_confirm(&r.confirm_id, false)?;
+            }
+        }
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -670,8 +734,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

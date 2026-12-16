@@ -21,6 +21,8 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    /// Calls to `pause` (an idle app closing its capture).
+    pub pauses: Rc<RefCell<u32>>,
 }
 
 impl FakeCapture {
@@ -36,6 +38,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            pauses: Rc::new(RefCell::new(0)),
         }
     }
 }
@@ -47,6 +50,9 @@ impl Default for FakeCapture {
 }
 
 impl Capture for FakeCapture {
+    fn pause(&mut self) {
+        *self.pauses.borrow_mut() += 1;
+    }
     fn displays(&self) -> Vec<DisplayInfo> {
         vec![self.display.clone()]
     }
@@ -177,6 +183,7 @@ impl ProcessProbe for FakeProbe {
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
+    pub pauses: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -205,6 +212,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
+        pauses: capture.pauses.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),

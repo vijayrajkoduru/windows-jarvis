@@ -397,7 +397,7 @@ fn speak_new<T: Transport>(c: &Client<T>, speaker: &mut Option<Box<dyn Speaker>>
 }
 
 /// The send of one push to talk: the rest of the audio, then the end.
-fn send_utterance<T: Transport>(c: &mut Client<T>, voice: &mut VoiceHooks) -> Result<(), String> {
+pub(crate) fn send_utterance<T: Transport>(c: &mut Client<T>, voice: &mut VoiceHooks) -> Result<(), String> {
     let rest = voice.mic.stop()?;
     c.send_audio(&rest)?;
     c.end_audio()
@@ -485,7 +485,7 @@ fn voice_loop<T: Transport>(
 /// Brain error codes that mean the request never became a task (no API key
 /// for the model, a brain that only plans): waiting for it to finish would
 /// only run out the clock, so the run ends at once with the brain's words.
-const REFUSED: &[&str] = &["missing_key", "dry_run_only"];
+pub(crate) const REFUSED: &[&str] = &["missing_key", "dry_run_only"];
 
 /// One command's line of output: its id, whether it ran, the line the brain
 /// sent, what dry-run planned for it, and why it failed.

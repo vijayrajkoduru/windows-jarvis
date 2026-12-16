@@ -899,3 +899,88 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn an_app_asks_the_user_and_the_answer_goes_back() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert!(brain.idle(), "nothing is answered before the user does");
+    assert_eq!(c.pending_confirms.len(), 1);
+    assert_eq!(c.pending_confirms[0].summary, "press return (send)");
+    assert!(c.answer_confirm("k1", true).unwrap());
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    assert!(!c.answer_confirm("k1", false).unwrap(), "answered once");
+    assert!(!c.answer_confirm("nope", true).unwrap());
+    assert!(brain.idle());
+}
+
+#[test]
+fn a_stop_answers_every_waiting_confirmation_no() {
+    for esc in [true, false] {
+        let (mut c, mut brain, _) = session(Mode::DryRun, false);
+        c.cfg.confirm = ConfirmPolicy::Ask;
+        for id in ["k1", "k2"] {
+            brain.say(
+                "confirm.request",
+                json!({"confirm_id": id, "summary": "delete the file", "countdown_s": 60}),
+            );
+            c.pump(T).unwrap();
+        }
+        if esc {
+            for t in [1.0, 1.1] {
+                c.on_user_event(UserEvent {
+                    kind: UserEventKind::KeyDown { escape: true },
+                    tag: 0,
+                    t,
+                })
+                .unwrap();
+            }
+        } else {
+            c.user_stop().unwrap();
+        }
+        assert!(c.stopped());
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": "k1", "approved": false})
+        );
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": "k2", "approved": false})
+        );
+        assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+        assert!(c.pending_confirms.is_empty());
+        assert!(!c.answer_confirm("k1", true).unwrap(), "too late to approve");
+        // Asked after the stop: denied at once, never shown.
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k3", "summary": "send", "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": "k3", "approved": false})
+        );
+    }
+}
+
+#[test]
+fn the_owner_token_is_sent_and_never_printed() {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    let token = "a".repeat(64);
+    cfg.owner_token = Some(freefall_client_core::session::OwnerToken(token.clone()));
+    assert!(!format!("{cfg:?}").contains(&token));
+    let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+    c.start(Duration::from_secs(1)).unwrap();
+    assert_eq!(brain.expect("session.create")["owner_token"], json!(token));
+}
