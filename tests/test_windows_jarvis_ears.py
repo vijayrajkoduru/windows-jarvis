@@ -67,6 +67,12 @@ def test_what_whisper_writes_for_noise_is_no_task(monkeypatch, noise):
     assert hear(monkeypatch, "Jarvis", noise)[1] == []
 
 
+def test_a_sentence_whisper_repeats_is_not_done(monkeypatch):
+    said = "Jarvis, open YouTube and search for Vijju Kitchen. "
+    assert hear(monkeypatch, said * 12)[:2] == (["missed"], [])
+    assert len(hear(monkeypatch, "Jarvis, type no. no.")[1]) == 1
+
+
 @pytest.mark.parametrize("wake", ["Jarvis.", "Hey Jarvis", "Hello Jarvis!", "Garvis"])
 def test_the_name_alone_waits_for_the_task(monkeypatch, wake):
     states, sent, _ = hear(monkeypatch, wake, "Hello Jarvis", "Open Chrome.")

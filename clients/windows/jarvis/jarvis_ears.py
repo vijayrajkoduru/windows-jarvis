@@ -92,6 +92,14 @@ NOISE = re.compile(
     re.IGNORECASE,
 )
 
+
+def looped(text: str) -> bool:
+    """Whisper went round in circles: one sentence three times or more. It
+    does that on unclear sound, and the sentence may never have been said."""
+    said = [" ".join(re.findall(r"\w+", s.lower())) for s in re.split(r"[.!?\n]+", text)]
+    return any(said.count(s) >= 3 for s in said if s)
+
+
 log = logging.getLogger("jarvis")
 _no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -474,6 +482,10 @@ class Jarvis:
         except Exception as exc:
             log.warning("speech server unreachable (%s)", type(exc).__name__)
             self.sign.show("error", "Speech recognition is not running")
+            return None
+        if looped(text):
+            log.info("unclear speech, not used")
+            self.sign.show("missed", "I did not get that. Say it again")
             return None
         what = self.decide(text, time.monotonic() if spoken_at is None else spoken_at)
         if what is None:

@@ -101,7 +101,12 @@ def _sweep(say) -> None:
 
 def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
     child = subprocess.Popen(
-        [sys.executable, __file__], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8"
+        # utf8: the cases have characters a Windows code page cannot print.
+        [sys.executable, "-X", "utf8", __file__],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
     )
     lines: queue.Queue = queue.Queue()
     threading.Thread(target=lambda: [lines.put(line) for line in child.stdout], daemon=True).start()
