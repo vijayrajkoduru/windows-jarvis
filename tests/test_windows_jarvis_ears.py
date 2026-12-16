@@ -336,3 +336,95 @@ def test_a_silent_speech_server_is_shown(monkeypatch):
     monkeypatch.setattr(ears, "transcribe", down)
     assert ears.Jarvis(sign=sign).hear(None) is None
     assert sign.seen[-1] == ("error", "Speech recognition is not running")
+
+
+@pytest.fixture
+def names(tmp_path, monkeypatch):
+    file = tmp_path / "names.json"
+    file.write_text(
+        '{"Anna Bakes": {"heard": "\\\\ban+a[\\\\s-]*ba[kc]es?\\\\b", "open": "https://example.com/anna"}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ears, "NAMES_FILE", file)
+    return ears.jarvis_links.Names(file)
+
+
+TUBE, GOOGLE = ears.jarvis_links.YOUTUBE, ears.jarvis_links.GOOGLE
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("open YouTube and search for fish curry", f"open {TUBE}fish+curry"),
+        ("opened YouTube and searched for fish curry", f"open {TUBE}fish+curry"),
+        ("Open, Browser, YouTube channel, fish curry", f"open {TUBE}fish+curry"),
+        ("search YouTube for C++ & cats", f"open {TUBE}C%2B%2B+%26+cats"),
+        ("search for cats on Google", f"open {GOOGLE}cats"),
+        ("open the browser and search for tomato curry", f"open {GOOGLE}tomato+curry"),
+        ("go to YouTube", "open YouTube"),
+        ("go to example.com", "open example.com"),
+        ("go to ana bakes", "open https://example.com/anna"),
+        ("open browser, YouTube, Anna Bakes", "open https://example.com/anna"),
+        # Here, in the app in front; more steps; not a page.
+        ("search for cats", None),
+        ("open YouTube and play the first video", None),
+        ("open Word and write a letter", None),
+        ("open Notepad", None),
+        ("go to the next page", None),
+    ],
+)
+def test_pages_and_searches_open_by_their_address(names, said, done):
+    assert ears.jarvis_links.opens(names.right(said), names) == done
+
+
+def test_a_search_is_sent_as_an_address_and_shown_as_said(monkeypatch, names):
+    _, sent, seen = hear(monkeypatch, "Jarvis, open YouTube and search for cats.")
+    assert sent == [("run_task", f"open {TUBE}cats")]
+    assert seen[-1] == ("sent", "On it: open YouTube and search for cats")
+
+
+def test_a_broken_names_file_is_not_used(tmp_path):
+    file = tmp_path / "names.json"
+    for text in ('{"A": {"heard": "("}}', "[1]", "{"):
+        file.write_text(text, encoding="utf-8")
+        assert ears.jarvis_links.Names(file).right("a b") == "a b"
+
+
+@pytest.mark.parametrize(
+    "said, place",
+    [
+        ("move the browser to screen 1", "first"),
+        ("keep this on the second screen", "second"),
+        ("put it on the other screen", "screen"),
+    ],
+)
+def test_a_window_goes_to_the_screen_by_its_number(said, place):
+    assert win.parse(said)[0] == place
+
+
+def test_what_is_opened_goes_to_the_screen_it_is_asked_for(monkeypatch, names):
+    moved = []
+
+    class Desktop:
+        def find(self, what):
+            return what
+
+        def place(self, hwnd, place):
+            moved.append((hwnd, place))
+            return True
+
+    monkeypatch.setattr(win, "Desktop", Desktop)
+    _, sent, _ = hear(monkeypatch, "Jarvis, open YouTube, Anna Bakes in screen 1", reply=DONE)
+    assert (sent, moved) == ([("run_task", "open https://example.com/anna")], [("browser", "first")])
+    hear(monkeypatch, "Jarvis, open File Explorer on the second screen", reply=DONE)
+    assert moved[-1] == ("File Explorer", "second")
+
+
+def test_the_sign_says_when_the_users_hands_stopped_a_task(monkeypatch):
+    notes = [{"text": "stopped: the user used the mouse or keyboard"}]
+    stopped = {"value": {"task_id": 1, "state": "stopped", "title": "x", "notes": notes}}
+    assert hear(monkeypatch, "Jarvis, open Foo", reply=stopped)[2][-1][1].startswith("You used the mouse or keyboard")
+
+
+def test_open_alone_waits_for_what_to_open(monkeypatch):
+    assert hear(monkeypatch, "Jarvis, open", "Notepad")[1] == [("run_task", "open Notepad")]

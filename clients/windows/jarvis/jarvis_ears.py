@@ -44,6 +44,7 @@ import wave
 from collections import deque
 from pathlib import Path
 
+import jarvis_links
 import jarvis_windows
 import numpy as np
 
@@ -60,6 +61,7 @@ BRAIN_PORT = int(os.environ.get("JARVIS_BRAIN_PORT", "8765"))
 CONTROL_FILE = Path.home() / ".freefall" / f"control-{BRAIN_PORT}.json"
 HOME = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "JARVIS"
 LOG_FILE = HOME / "jarvis.log"
+NAMES_FILE = HOME / "names.json"  # the user's own names (see jarvis_links.py)
 GUARD_PORT = 48179  # one listener per user session
 
 WAKE = re.compile(
@@ -71,7 +73,7 @@ STOP = re.compile(r"^\W*(?:stop|stop it|cancel|halt|that'?s enough)\W*$", re.IGN
 # A task that stops here is not finished ("open Notepad and type"): wait for the rest.
 UNFINISHED = re.compile(
     r"\b(?:and|then|type|write|search for|look for|named|to|the|it says)$"
-    r"|^keep(?:\s+\w+){1,3}$|^(?:move|put|shift|place)\s+(?:this|it)$",
+    r"|^keep(?:\s+\w+){1,3}$|^(?:move|put|shift|place)\s+(?:this|it)$|^(?:open|close|search|go)$",
     re.IGNORECASE,
 )
 # "open Notepad and type hello": two commands the brain runs without a model.
@@ -79,6 +81,9 @@ OPEN_TYPE = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+)*open\s+(?:the\s+|my\s+)?([\w .'&+-]{1,40}?)(?:\s+app)?,?\s+and\s+(?:then\s+)?"
     r"(?:type|write)(?:\s+in\s+it|\s+there)?[\s,:]+(.+?)(?:\s+(?:in|into|on)\s+(?:it|there))?$",
     re.IGNORECASE | re.DOTALL,
+)
+OPEN_ONE = re.compile(
+    r"^(?:please\s+)?open\s+(?:the\s+|my\s+)?(?!.*\b(?:and|then)\b)(\w[\w .'&+-]{0,39})$", re.IGNORECASE
 )
 # Words to compose, or more steps after them: a task for the model.
 COMPOSE = re.compile(
@@ -429,6 +434,7 @@ class Jarvis:
         self.waiting_until = 0.0
         self.begun = ""  # a task cut off in the middle, waiting for its end
         self.request = 0  # counts stops and tasks: a later one ends open_and_type
+        self.names = jarvis_links.Names(NAMES_FILE)
 
     def ask(self) -> None:
         """Wait for the task, or for the rest of it, and say so."""
@@ -487,6 +493,7 @@ class Jarvis:
             log.info("unclear speech, not used")
             self.sign.show("missed", "I did not get that. Say it again")
             return None
+        text = self.names.right(text)
         what = self.decide(text, time.monotonic() if spoken_at is None else spoken_at)
         if what is None:
             if NOISE.match(text):
@@ -513,7 +520,15 @@ class Jarvis:
             work = threading.Thread(target=self.open_and_type, args=(both[1], both[2], self.request), daemon=True)
             work.start()
             return what
-        self.ask_app(kind, cmd)
+        to_open, screen = jarvis_windows.on_screen(cmd) if kind == "task" else (cmd, "")
+        direct = jarvis_links.opens(to_open, self.names) if kind == "task" else None
+        if screen and (direct or OPEN_ONE.match(to_open)):
+            self.sign.show("sent", f"On it: {cmd}")
+            beep("sent")
+            args = (direct or to_open, screen, cmd, self.request)
+            threading.Thread(target=self.open_on_screen, args=args, daemon=True).start()
+            return what
+        self.ask_app(kind, direct if direct and not screen else cmd, cmd)
         return what
 
     def place_window(self, cmd: str) -> bool:
@@ -578,7 +593,36 @@ class Jarvis:
             log.warning("could not finish: %s", type(exc).__name__)
             self.sign.show("error", "JARVIS could not finish that")
 
-    def ask_app(self, kind: str, cmd: str) -> None:
+    def open_on_screen(self, cmd: str, screen: str, said: str, request: int) -> None:
+        """Open it, then put its window on that screen."""
+
+        def go_on() -> bool:
+            return request == self.request
+
+        try:
+            reply = control("run_task", text=cmd)
+            if self.refused(reply):
+                return
+            if not finished(reply, go_on):
+                if go_on():
+                    self.sign.show("error", f"Could not finish: {said}")
+                return
+            one = OPEN_ONE.match(cmd)
+            name = one[1] if one else "browser"
+            desktop, end = jarvis_windows.Desktop(), time.monotonic() + 6.0
+            # A website by its name opens in the browser.
+            while not (hwnd := desktop.find(name) or (desktop.find("browser") if one is None else None)):
+                if time.monotonic() > end or not go_on():
+                    break
+                time.sleep(0.2)
+            if go_on() and not (hwnd and desktop.place(hwnd, screen)):
+                self.sign.show("error", "It is open, but I could not move it to that screen")
+        except Exception as exc:
+            log.warning("could not finish: %s", type(exc).__name__)
+            self.sign.show("error", "JARVIS could not finish that")
+
+    def ask_app(self, kind: str, cmd: str, said: str) -> None:
+        """Send `cmd`; the sign shows it as it was `said`."""
         try:
             reply = control("stop") if kind == "stop" else control("run_task", text=cmd)
         except FileNotFoundError:
@@ -595,12 +639,12 @@ class Jarvis:
             if kind == "stop":
                 self.sign.show("stopped", "Stopped")
             else:
-                self.sign.show("sent", f"On it: {cmd}")
+                self.sign.show("sent", f"On it: {said}")
             beep("sent")
             if kind != "stop":
-                threading.Thread(target=self.watch, args=(reply, self.request), daemon=True).start()
+                threading.Thread(target=self.watch, args=(reply, self.request, said), daemon=True).start()
 
-    def watch(self, reply: dict, request: int, timeout: float = 600.0) -> None:
+    def watch(self, reply: dict, request: int, said: str, timeout: float = 600.0) -> None:
         """Say so when the task did not finish: "On it" alone reads as done."""
         task, end = reply.get("value"), time.monotonic() + timeout
         try:
@@ -613,7 +657,9 @@ class Jarvis:
         # Stopped by the user, or a later request: nothing to say.
         if isinstance(task, dict) and task.get("state") == "stopped" and request == self.request:
             log.warning("the task did not finish")
-            self.sign.show("error", f"Could not finish: {task.get('title', '')}")
+            used = any("mouse or keyboard" in str(note) for note in task.get("notes") or [])
+            why = "You used the mouse or keyboard, so I stopped" if used else f"Could not finish: {said}"
+            self.sign.show("error", why)
             beep("error")
 
 

@@ -17,8 +17,14 @@ from pathlib import Path
 
 _SIDE = r"(?:hand\s+)?(?:side|half|part|segment|corner)"
 _VERB = r"(?:keep|put|move|place|shift|snap|set|bring|give|push|send)"
+_DISPLAY = r"(?:screen|monitor|display)"
+# The first screen is the main one, with the taskbar's clock.
+_SCREEN_1 = rf"(?:the\s+|my\s+)?(?:first|1st|main|laptop)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:1|one)"
+_SCREEN_2 = rf"(?:the\s+|my\s+)?(?:second|2nd)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:2|two)"
 _PLACES = (
-    ("screen", r"(?:the\s+|my\s+)?(?:other|another|second|next|big|external)\s+(?:screen|monitor|display)"),
+    ("first", _SCREEN_1),
+    ("second", _SCREEN_2),
+    ("screen", rf"(?:the\s+|my\s+)?(?:other|another|next|big|external)\s+{_DISPLAY}"),
     ("full", r"(?:the\s+)?(?:full|whole|entire)\s*(?:screen|size)?|maximi[sz]ed?"),
     ("right", rf"(?:the\s+|my\s+)?right(?:\s+{_SIDE})?"),
     ("left", rf"(?:the\s+|my\s+)?left(?:\s+{_SIDE})?|one\s+{_SIDE}"),
@@ -29,6 +35,10 @@ _MOVE = re.compile(
     rf"^(?:please\s+|can you\s+|could you\s+)*{_VERB}\s+(?P<what>.{{0,50}}?)[\s,]*"
     rf"(?:\b(?:to|on|in|at|into|onto|as)\s+)?(?:{_PLACE})(?:\s+of\s+(?:the\s+|my\s+)?screen)?(?:\s+please)?$",
     re.IGNORECASE,
+)
+# "open YouTube in screen 1": the screen, apart from what to open.
+_ON_SCREEN = re.compile(
+    rf"[\s,]+(?:(?:to|on|in|at)\s+)?(?:(?P<first>{_SCREEN_1})|(?P<second>{_SCREEN_2}))[\s.]*$", re.IGNORECASE
 )
 _SIZE = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+)*"
@@ -71,10 +81,16 @@ _AGAIN = re.compile(r"[.,;]\s*(?:keep|hit|put)\s+it$", re.IGNORECASE)  # "... ri
 _SHELL = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"}
 
 
+def on_screen(text: str) -> tuple[str, str]:
+    """`text` without the screen it names at its end, and that screen: first, second or ""."""
+    m = _ON_SCREEN.search(text)
+    return (text[: m.start()], "first" if m["first"] else "second") if m else (text, "")
+
+
 def parse(text: str) -> tuple[str, str] | None:
     """(place, what) for a window command: the place is left, right, other,
-    full, hide, screen or close; what is "" for the window in front (never to
-    close). None: not one."""
+    full, hide, screen, first, second or close; what is "" for the window in
+    front (never to close). None: not one."""
     text = _AGAIN.sub("", text.strip().strip(" .,!?"))
     text, misheard = _MISHEARD.subn("keep ", text)
     m = _CLOSE.match(text)
@@ -200,7 +216,9 @@ class Desktop:
         self.user32.GetMonitorInfoW(ctypes.c_void_p(screen), ctypes.byref(info))
         return _box(info.work)
 
-    def other_monitor(self, hwnd: int) -> tuple[int, int, int, int] | None:
+    def screen(self, hwnd: int, place: str) -> tuple[int, int, int, int] | None:
+        """The work area of the screen to go to: the first (main) one, the
+        second, or any but the window's own; None: there is none."""
         here, screens = self.monitor(hwnd), []
 
         @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
@@ -211,7 +229,11 @@ class Desktop:
             return True
 
         self.user32.EnumDisplayMonitors(None, None, each, None)
-        return next((s for s in screens if s != here), None)
+        if place == "screen":
+            return next((s for s in screens if s != here), None)
+        # The main screen is the one that holds the point 0, 0.
+        screens.sort(key=lambda s: not (s[0] <= 0 < s[2] and s[1] <= 0 < s[3]))
+        return next(iter(screens[place == "second" :]), None)
 
     def seen(self, hwnd: int) -> tuple[int, int, int, int]:
         """Where the window is seen, without its invisible borders."""
@@ -232,7 +254,8 @@ class Desktop:
             # Still there: the app asks about unsaved work, so let it be seen.
             return self._until(lambda: not u.IsWindow(h) or not u.IsWindowVisible(h), 2.5)
         was = self.seen(hwnd)
-        work = self.other_monitor(hwnd) if place == "screen" else self.monitor(hwnd)
+        to_screen = place in ("screen", "first", "second")
+        work = self.screen(hwnd, place) if to_screen else self.monitor(hwnd)
         if work is None:
             return False
         if u.IsIconic(h) or (u.IsZoomed(h) and place != "full"):
@@ -242,8 +265,8 @@ class Desktop:
         # In front of the others without taking focus: topmost, then not.
         for above in (-1, -2):
             u.SetWindowPos(h, above, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x4000)
-        if place in ("full", "screen"):
-            if place == "screen":
+        if place == "full" or to_screen:
+            if to_screen:
                 x, y, right, bottom = work
                 w, t = (right - x) * 3 // 4, (bottom - y) * 3 // 4
                 u.SetWindowPos(h, None, x + w // 6, y + t // 6, w, t, 0x4 | 0x10 | 0x4000)
