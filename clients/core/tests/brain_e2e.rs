@@ -48,12 +48,13 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
-    brain_with("fake:demo")
+    brain_with(&["--provider", "fake:demo"])
 }
 
-/// The brain with another planner model. With no key in the environment, a
-/// model that needs one makes the brain refuse every request (missing_key).
-fn brain_with(provider: &str) -> Option<FakeBrain> {
+/// The brain with other options: another planner model (with no key in the
+/// environment, a model that needs one makes the brain refuse every request:
+/// missing_key), or `--drive-allowed`.
+fn brain_with(options: &[&str]) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -65,8 +66,7 @@ fn brain_with(provider: &str) -> Option<FakeBrain> {
         .arg(root.join("clients/scripts/fake_brain.py"))
         .arg("--data-dir")
         .arg(&data)
-        .arg("--provider")
-        .arg(provider)
+        .args(options)
         .current_dir(&root)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
@@ -159,7 +159,7 @@ fn the_runner_ends_at_once_with_the_reason_when_the_brain_has_no_key() {
 
     // Before: the brain's missing_key error went only to the client's log and
     // the run waited out --seconds, then said "timed out". Now it ends at once.
-    let Some(b) = brain_with("anthropic:claude-sonnet-4-5") else {
+    let Some(b) = brain_with(&["--provider", "anthropic:claude-sonnet-4-5"]) else {
         return;
     };
     // Not an instant command ("open notes" runs without a model): this needs the planner.
@@ -177,6 +177,45 @@ fn the_runner_ends_at_once_with_the_reason_when_the_brain_has_no_key() {
     );
     assert!(err.contains("ANTHROPIC_API_KEY"), "{err}");
     assert!(start.elapsed() < Duration::from_secs(15), "took {:?}", start.elapsed());
+}
+
+/// A drive run of an instant command: the brain runs "press tab" without a
+/// model (a scripted model never acts outside dry-run, by design).
+fn drive_args(url: &str) -> freefall_client_core::runner::Args {
+    let args: Vec<String> = ["--fake", "--brain", url, "--mode", "drive", "--text", "press tab"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut a = freefall_client_core::runner::parse_args_with_drive(&args).unwrap();
+    a.drive_consent = true; // what the binary sets after the user typed "drive"
+    a.seconds = 20;
+    a
+}
+
+#[test]
+fn a_brain_that_does_not_allow_drive_says_where_to_allow_it() {
+    use freefall_client_core::runner::run;
+
+    let Some(b) = brain() else { return };
+    let err = run("freefall-test/0.1", &drive_args(&b.url), fakes::backends(None).0).unwrap_err();
+    assert!(err.contains("drive_allowed = true"), "{err}");
+    assert!(err.contains("~/.config/freefall/config.toml"), "{err}");
+}
+
+#[test]
+fn drive_runs_when_the_user_and_the_brain_allow_it() {
+    use freefall_client_core::runner::run;
+
+    let Some(b) = brain_with(&["--provider", "fake:demo", "--drive-allowed"]) else {
+        return;
+    };
+    let (backends, h) = fakes::backends(None);
+    let out = run("freefall-test/0.1", &drive_args(&b.url), backends).unwrap();
+    assert!(out[0].starts_with("session s_"), "{out:?}");
+    assert!(out.iter().any(|l| l.contains("ok=true press tab")), "{out:?}");
+    let posted = h.posted.borrow();
+    assert!(!posted.is_empty(), "drive input went to the fake backend: {out:?}");
+    assert!(posted.iter().all(|(m, _)| *m == Mode::Drive), "{posted:?}");
 }
 
 #[test]

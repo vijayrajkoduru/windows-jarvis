@@ -27,9 +27,25 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// The user allowed drive mode for this run ([`ask_drive_consent`]).
+    /// Never set from the command line.
+    pub drive_consent: bool,
 }
 
+/// The arguments of a client that has no drive consent step: `--mode drive`
+/// is refused.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    parse(args, false)
+}
+
+/// The arguments of a client that asks for drive consent itself
+/// ([`ask_drive_consent`]) before it runs: `--mode drive` is accepted, and
+/// the run still refuses it until `drive_consent` is set.
+pub fn parse_args_with_drive(args: &[String]) -> Result<Args, String> {
+    parse(args, true)
+}
+
+fn parse(args: &[String], drive_asks: bool) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -37,6 +53,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        drive_consent: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -52,16 +69,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive needs a consent step. The Windows binary has one (it asks in the
+    // terminal, ask_drive_consent); the Linux binary does not yet, so it
+    // keeps refusing drive. On a real Windows desktop so far: held keys left
+    // out of the modifier guard and let go of (release_all), and drive points
+    // refused outside the target in Private mode (e2e_windows.rs). Takeover
+    // and Esc twice during a real drive batch are tested with fakes.
+    if a.mode == Mode::Drive && !drive_asks {
+        return Err("drive mode needs a consent step, which this client does not have".into());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -71,6 +86,49 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 
 pub const USAGE: &str =
     "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+
+/// What drive mode does, shown before the user is asked to allow it.
+pub const DRIVE_NOTICE: &str = "\
+Drive mode moves your real mouse and types on your real keyboard, in the apps on this screen
+(only on the app's own windows with --private), until this run ends.
+Every line still goes through the safety check. A line it would ask you about is refused:
+this client cannot ask while it runs.
+Press Esc twice to stop everything. Moving the mouse or typing yourself takes over.";
+
+/// The word the user types to allow drive mode for one run.
+pub const DRIVE_WORD: &str = "drive";
+
+/// Ask the user to allow drive mode for this run: show [`DRIVE_NOTICE`] on
+/// `out` and read one line from `input`. Allowed only when the user typed
+/// [`DRIVE_WORD`] in a terminal: never from a script, a pipe or a file, so a
+/// program cannot answer for them.
+pub fn ask_drive_consent(
+    terminal: bool,
+    input: &mut dyn std::io::BufRead,
+    out: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    if !terminal {
+        return Err("drive mode asks you first, in a terminal; it cannot be allowed from a script or a pipe".into());
+    }
+    let ask = format!("{DRIVE_NOTICE}\nType {DRIVE_WORD} to allow it for this run: ");
+    out.write_all(ask.as_bytes())
+        .and_then(|_| out.flush())
+        .map_err(|e| format!("drive consent: {e}"))?;
+    let mut answer = String::new();
+    input
+        .read_line(&mut answer)
+        .map_err(|e| format!("drive consent: {e}"))?;
+    if answer.trim().eq_ignore_ascii_case(DRIVE_WORD) {
+        Ok(())
+    } else {
+        Err("drive mode not allowed: nothing runs".into())
+    }
+}
+
+/// Why a brain refused a drive session, and where the user allows it.
+const DRIVE_REFUSED_HINT: &str = "the brain gives drive mode only to the app that started it, \
+or to other clients when drive_allowed = true is in your Freefall config \
+(~/.config/freefall/config.toml); dry-run, background and guide need neither";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -165,8 +223,12 @@ pub fn run_with_output(
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs your consent first".into());
+    }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = a.mode == Mode::Drive && a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -188,7 +250,11 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
-    let created = c.start(Duration::from_secs(5))?;
+    let created = c.start(Duration::from_secs(5)).map_err(|e| match a.mode {
+        // The brain closes a drive session it will not allow at once.
+        Mode::Drive => format!("{e}: {DRIVE_REFUSED_HINT}"),
+        _ => e,
+    })?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
     let outcome = match &a.text {
@@ -471,6 +537,42 @@ mod tests {
             observed: Some(json!({"via": "noop"})),
         };
         assert_eq!(result_row(&noop, None), "c3 ok=true");
+    }
+
+    #[test]
+    fn drive_is_parsed_only_for_a_client_that_asks_and_never_allowed_by_a_flag() {
+        let a = parse_args_with_drive(&s(&["--fake", "--mode", "drive"])).unwrap();
+        assert_eq!((a.mode, a.drive_consent), (Mode::Drive, false));
+        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(parse_args_with_drive(&s(&["--mode", "drive", "--drive-consent"])).is_err());
+        // Parsed is not allowed: the run refuses before it connects anywhere.
+        let refused = run("test", &a, fakes::backends(None).0).unwrap_err();
+        assert_eq!(refused, "drive mode needs your consent first");
+    }
+
+    #[test]
+    fn drive_consent_is_typed_in_a_terminal_after_the_notice() {
+        let ask = |terminal: bool, typed: &str| {
+            let mut out = Vec::new();
+            let result = ask_drive_consent(terminal, &mut typed.as_bytes(), &mut out);
+            (result, String::from_utf8(out).unwrap())
+        };
+        let (allowed, shown) = ask(true, "drive\n");
+        assert_eq!(allowed, Ok(()));
+        assert!(shown.starts_with(DRIVE_NOTICE), "{shown}");
+        assert!(shown.contains("Esc twice") && shown.ends_with("Type drive to allow it for this run: "));
+        assert_eq!(ask(true, "  DRIVE \r\n").0, Ok(()));
+        for no in ["", "\n", "y\n", "yes\n", "drive mode\n", "driv\n"] {
+            assert_eq!(
+                ask(true, no).0,
+                Err("drive mode not allowed: nothing runs".into()),
+                "{no:?}"
+            );
+        }
+        // A pipe or a script cannot answer for the user, even with the word.
+        let (piped, shown) = ask(false, "drive\n");
+        assert!(piped.unwrap_err().contains("cannot be allowed from a script or a pipe"));
+        assert!(shown.is_empty(), "nothing asked: {shown}");
     }
 
     #[test]

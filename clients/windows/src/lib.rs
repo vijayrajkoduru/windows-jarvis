@@ -31,6 +31,7 @@ pub mod winlist;
 pub mod win;
 
 use freefall_client_core::fakes;
+use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
@@ -41,8 +42,12 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let acting = match a.mode {
+        Mode::Drive => " It moves your mouse and types on your keyboard (drive mode).",
+        _ => "",
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{acting} \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
@@ -51,16 +56,28 @@ pub fn disclosure(a: &Args) -> String {
 }
 
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
-/// Windows backends (Windows only).
+/// Windows backends (Windows only). `--mode drive` asks the user in the
+/// terminal first, fake backends included, before anything connects.
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    let mut a = match runner::parse_args_with_drive(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
+    if a.mode == Mode::Drive {
+        use std::io::IsTerminal;
+        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        match runner::ask_drive_consent(terminal, &mut std::io::stdin().lock(), &mut std::io::stderr()) {
+            Ok(()) => a.drive_consent = true,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
+    }
     let print = |line: String| println!("{line}");
     let result = if a.fake {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
@@ -76,7 +93,7 @@ pub fn main() -> i32 {
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(target, a.mode == Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -111,6 +128,9 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+        assert!(!disclosure(&private).contains("drive mode"));
+        let drive = runner::parse_args_with_drive(&["--mode".to_string(), "drive".to_string()]).unwrap();
+        assert!(disclosure(&drive).contains("moves your mouse and types on your keyboard (drive mode)"));
     }
 
     #[test]

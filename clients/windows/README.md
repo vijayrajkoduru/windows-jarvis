@@ -6,7 +6,7 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|background|guide|drive] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -56,11 +56,21 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode asks first. With `--mode drive`, `freefall-windows` says what
+drive does (your real mouse and keyboard, how to stop it, that a line the
+safety check would ask about is refused) and runs only after you type
+`drive` in the terminal. Nothing connects before that. From a script, a pipe
+or a file it is always refused, so no program can answer for you; there is
+no flag that skips the question. The brain must allow it too: it gives drive
+to the app that started it, or to any client when your Freefall config
+(`~/.config/freefall/config.toml`, which a cloned repo's config cannot
+change) has `drive_allowed = true`. A brain that does not allow it closes
+the session at once and the client says where to allow it.
+
+On a real Windows 11 desktop so far: keys the agent holds are left out of the
+modifier guard and let go of, and a drive point outside the target is
+refused in Private mode (`tests/e2e_windows.rs`). Takeover and Esc twice
+during a real drive batch are tested with fakes on any OS.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms

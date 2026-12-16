@@ -21,7 +21,13 @@ from freefall.server import Hub, auth, socket_path
 
 
 async def main(args) -> None:
-    cfg = Config(provider=args.provider, decider="fake", stt="fake:search", data_dir=args.data_dir)
+    cfg = Config(
+        provider=args.provider,
+        decider="fake",
+        stt="fake:search",
+        data_dir=args.data_dir,
+        drive_allowed=args.drive_allowed,
+    )
     hub = Hub(cfg, require_auth=True)
     async with serve(
         hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None], process_response=hub.process_response
@@ -42,4 +48,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--provider", default="fake:demo")
     ap.add_argument("--data-dir", required=True)
+    # Drive mode for clients other than the app that started the brain
+    # (config drive_allowed). Off by default, as in the brain.
+    ap.add_argument("--drive-allowed", action="store_true")
     asyncio.run(main(ap.parse_args()))
