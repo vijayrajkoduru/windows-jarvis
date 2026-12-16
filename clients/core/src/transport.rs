@@ -9,8 +9,11 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::HeaderValue;
 use tungstenite::{Message, WebSocket};
 
+use crate::auth;
 use crate::protocol::SESSION_PATH;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,21 +58,53 @@ pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
 
 pub struct WsTransport {
     ws: WebSocket<TcpStream>,
+    /// Answer to the brain's challenge, added to session.create (auth.rs).
+    client_proof: Option<String>,
 }
 
 impl WsTransport {
+    /// Connect to the brain on this machine and check that it is the user's
+    /// brain (auth.rs) before anything is sent to it.
     pub fn connect(url: &str, timeout: Duration) -> Result<Self, String> {
         let addr = loopback_addr(url)?;
+        let home = auth::home_dir().ok_or("no home folder to read the brain's key from")?;
+        let key = auth::read_key(&auth::key_path(&home, addr.port()))?;
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
         stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-        let (ws, _resp) = tungstenite::client::client(url, stream).map_err(|e| format!("handshake failed: {e}"))?;
-        Ok(WsTransport { ws })
+        let nonce = auth::new_nonce()?;
+        let mut request = url.into_client_request().map_err(|e| format!("bad brain URL: {e}"))?;
+        request.headers_mut().insert(
+            auth::NONCE_HEADER,
+            HeaderValue::from_str(&nonce).map_err(|e| e.to_string())?,
+        );
+        let (ws, resp) =
+            tungstenite::client::client(request, stream).map_err(|e| format!("handshake failed: {e}"))?;
+        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let proven = header(auth::PROOF_HEADER).is_some_and(|p| auth::brain_proof_ok(&key, &nonce, &p));
+        if !proven {
+            return Err(format!(
+                "the program on port {} did not prove it is your Freefall brain; nothing was sent to it. \
+                 Stop whatever else uses that port, or start the brain with `freefall serve`",
+                addr.port()
+            ));
+        }
+        let challenge = header(auth::CHALLENGE_HEADER)
+            .filter(|c| auth::valid_hex64(c))
+            .ok_or("the brain sent no valid challenge")?;
+        Ok(WsTransport { ws, client_proof: Some(auth::client_proof(&key, &challenge)) })
     }
 }
 
 impl Transport for WsTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
+        let text = match self.client_proof.as_deref().and_then(|p| auth::with_client_proof(&text, p)) {
+            Some(with_proof) => {
+                self.client_proof = None;
+                with_proof
+            }
+            None => text,
+        };
         self.ws.send(Message::text(text)).map_err(|e| e.to_string())
     }
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {

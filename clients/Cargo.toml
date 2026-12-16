@@ -25,6 +25,14 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # Plain ws:// to a loopback brain; no TLS stack until a remote brain is supported.
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+# Brain authentication (core/src/auth.rs): HMAC-SHA256 proofs over a key the
+# brain writes for the user, and OS random nonces. RustCrypto, MIT OR
+# Apache-2.0, on the digest 0.11 tungstenite already uses; getrandom is the
+# version already in Cargo.lock.
+hmac = "=0.13.0"
+# 0.11.0: later 0.11 releases need Rust 1.88, above the workspace's 1.85.
+sha2 = { version = "=0.11.0", default-features = false }
+getrandom = "=0.4.4"
 # The brain's deny patterns: regex for the linear-time parts, fancy-regex for
 # the look-around and possessive groups the Python patterns use (backtracking
 # like Python's re, with a backtrack limit; an exceeded limit denies).

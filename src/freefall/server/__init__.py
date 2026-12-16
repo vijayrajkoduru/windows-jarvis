@@ -68,6 +68,12 @@ class Hub:
         self._auth_key = auth_key
         self.require_auth = require_auth and auth_key is not None
 
+    def set_auth_key(self, key: bytes, *, require: bool) -> None:
+        """For a brain that learns its port (and so its key file) only after
+        binding port 0: clients/scripts/fake_brain.py."""
+        self._auth_key = key
+        self.require_auth = require
+
     def process_response(self, connection, request, response):
         """websockets hook: prove this brain to a client that sent a nonce, and
         give it a challenge to answer in session.create."""
