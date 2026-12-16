@@ -131,7 +131,8 @@ _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 _WINDOWS_START_LINE = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
 _WINDOWS_OPEN_LINES = """- To open an app or a folder, or to bring an open app to the front, write open "Name" (open "Notepad", open "File Explorer", open "browser"). Never use Start or alt+tab for that.
-- To open a website or a web search, write open with its full address: open "https://www.youtube.com/results?search_query=tomato+curry". Never type an address or press ctrl+l for that: keys go to the window in front, which may not be the browser.
+- To open a website or a web search, write open with its full address: open "https://www.youtube.com/results?search_query=tomato+curry". Never type an address or press ctrl+l for that: keys go to the window in front, which may not be the browser. A page that is open already comes back in its own tab, so write each address once: if the page is not there yet, use wait, never open it again.
+- The screenshot shows the screen with the front window. The user may have a second screen: open "Name" also shows you the screen that window is on.
 - Before you type or press keys, the screenshot must show the window you mean in front. If it is not, write open "Name" and end the turn."""
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'

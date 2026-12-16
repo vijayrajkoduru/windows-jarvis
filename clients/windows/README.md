@@ -45,7 +45,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause (one burst lost and repeated characters in Windows 11 Notepad, public #939), shorter for lines over 801 characters so all pauses of a line stay within 12 s (6 ms at the 2,000-character cap); before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
-| Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
+| Esc twice, takeover (a click, a key or the wheel; moving the mouse only while the agent drags) | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 | Ctrl+C, closing the console | `SetConsoleCtrlHandler`: the first Ctrl+C or Ctrl+Break stops the run as Esc twice does (held keys let go of, microphone off); a second one ends the process; closing the console window waits half a second for held keys to be let go of | `win/monitor.rs` (`console_ctrl`) |
 | Push to talk | the keyboard hook sees Ctrl+Space (either Ctrl) held, the agent's own tagged keys never count; after 300 ms the keys' real state (`GetAsyncKeyState`) is checked too, so a release the hooks missed still ends the talk | core `voice::TalkKeys`; `hooks.rs` (`talk_key`) |
 | Microphone | WASAPI shared mode on the default recording device, started only while you talk (Windows shows its microphone indicator only then); float32 or PCM16 mix formats, downmixed and resampled to PCM16 24 kHz mono | core `voice::Converter`; `win/mic.rs` (`sample_type`) |
@@ -96,8 +96,9 @@ Shift+Delete and checks other combos for risk, and typed text goes through
 the Windows shell deny rules.
 
 Coordinates: the client is per-monitor DPI aware (v2), so global points are
-physical pixels and every display reports scale 1. Full-screen capture uses
-the primary monitor (display 1). At startup, `--private APP` picks the monitor
+physical pixels and every display reports scale 1. Full-screen capture shows
+the monitor with the window in front, and stays on it while the desktop or the
+taskbar is in front. At startup, `--private APP` picks the monitor
 showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
 a new session there.
@@ -228,7 +229,7 @@ field, a Password field holding a known secret, a button), binds to the
 fixture in Private mode, types into the field and presses the button through
 UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
-frame is a JPEG of the primary display, and the hooks turn the user's Esc
+frame is a JPEG of one display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc. A Drive session
 in Private mode, with the user's yes, clicks the field, types and clicks the
 button with real input (SendInput, not UI Automation); the brain never lets a

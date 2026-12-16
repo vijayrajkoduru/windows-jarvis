@@ -1089,7 +1089,7 @@ fn drive_form() {
     let form = Form::new("Allow Drive mode?")
         .text(
             "In Drive mode JARVIS moves your mouse and types on your keyboard, in any app on your screen. \
-             A risky step (sending, deleting, paying) still waits for your OK. Moving the mouse or typing \
+             A risky step (sending, deleting, paying) still waits for your OK. Clicking, scrolling or typing \
              yourself takes over; Esc twice stops everything.",
         )
         .input(id::WORD, "Type drive to allow it", "", false)

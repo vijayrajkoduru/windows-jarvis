@@ -624,6 +624,9 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        # The client may show another screen from here on: the next
+                        # frame is on this one until its own metadata arrives.
+                        self.display = d.get("display", self.display)
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.

@@ -79,7 +79,7 @@ _NAME = re.compile(
     r"^(?:(?:హే|హేయ్|హాయ్|హలో|ఓకే|ఓ)\s+)?(?:జా?|చా|గా)ర్(?:[వమనబ][ిీ](?:స్|సు|జ్|ష్)|(?:[వమనబ][ిీ]?(?:స్|స)?|స్)(?=\s|$))\s*"
 )
 # What is left of the name when its start was not heard.
-_PIECE = re.compile(r"^(?:[జచసగ][^\s]{0,3}స్|స్|మ్)\s+")
+_PIECE = re.compile(r"^(?:[జచసగ][^\s]{0,3}స్|జా?వ[ిీ]|స్|మ్)\s+")
 
 
 def after_name(text: str) -> str | None:
@@ -171,7 +171,7 @@ def name_in_english(text: str) -> str | None:
     return name if score >= 0.78 else None
 
 
-_DO = r"\s*(?:చై|చ[ేె](?:య్?య?[ిీు]?|యండి|యాలి|సెయ్|సేయ్|సెయి|ి|య్యండి)?|ఛేయి)"
+_DO = r"\s*(?:చై|చ[ేె](?:య్?య?[ిీుం]?|యండి|యాలి|సెయ్|సేయ్|సెయి|ి|య్యండి)?|ఛేయి)"
 _END = r"(?:\s+(?:ప్లీజ్|జార్విస్))?$"
 _STOP = re.compile(
     rf"^(?:ఆపు|ఆపండి|ఆప[ేె]య్?[ిీ]?|ఆగు|ఆగండి|ఆగిపో|స్టాప్(?:{_DO})?|వద్దు|చాలు|క్యాన్సిల్(?:{_DO})?|క్యాన్సల్(?:{_DO})?){_END}"
@@ -182,12 +182,17 @@ _SCREEN = r"(?:స్క్రీన్|స్క్రీను|మానిట
 _AT = r"(?:\s*(?:లో|లోకి|కి|కు|మీద|పైన|పై|ని))?"
 _FIRST = rf"(?:(?:మొదటి|ఫస్ట్|మెయిన్)\s*{_SCREEN}|{_SCREEN}\s*(?:వన్|ఒకటి|1)){_AT}"
 _SECOND = rf"(?:(?:రెండో|రెండవ|రెండు|సెకండ్)\s*{_SCREEN}|{_SCREEN}\s*(?:టూ|టు|రెండు|2)){_AT}"
+_LEFT_SCREEN, _RIGHT_SCREEN = (
+    rf"(?:{side})(?:\s*(?:వైపు|పక్క|సైడ్|సైడు))?\s*(?:ఉన్న\s*)?{_SCREEN}{_AT}" for side in ("ఎడమ|ఎడం|ఎడ|లెఫ్ట్", "కుడి|రైట్")
+)
 _OTHER = rf"(?:వేరే|ఇంకో|అదర్|పక్క|మరో)\s*{_SCREEN}{_AT}"
 _PUT = (
     r"(?:\s*(?:పెట్ట[ుి]?|పెట్టండి|[పవ]ెట్?[ిు]|పెట్టెయ్|పెట్టేయ్|ఉంచు|ఉంచండి|ఉండాలి|జరుపు|జరపండి|మార్చు|పంపు|పంపించు|వెయ్యి|వెయ్|వేయి|కీప్|మూవ్)(?:%s)?)"
     % _DO
 )
-_PLACES = (("first", _FIRST), ("second", _SECOND), ("other", _OTHER), ("right", _RIGHT), ("left", _LEFT))
+_SCREENS = (("first", _FIRST), ("second", _SECOND), ("left_screen", _LEFT_SCREEN), ("right_screen", _RIGHT_SCREEN))
+_PLACES = (*_SCREENS, ("other", _OTHER), ("right", _RIGHT), ("left", _LEFT))
+_ON_SCREEN = re.compile(rf"(?:^|\s)(?:{'|'.join(f'(?P<{n}>{rx})' for n, rx in _SCREENS)})(?=\s|$)")
 # The side names it; the verb after it may be any short word ("పెట్టు" is heard as "ఉటి").
 _PUT_THERE = re.compile(
     rf"^(?P<what>.*?)\s*(?:{'|'.join(f'(?P<{n}>{rx})' for n, rx in _PLACES)})(?:{_PUT}|{_DO}|\s+[^\s]{{1,5}})?{_END}"
@@ -195,11 +200,15 @@ _PUT_THERE = re.compile(
 _IN_ENGLISH = {
     "first": "on the first screen",
     "second": "on the second screen",
+    "left_screen": "on the left screen",
+    "right_screen": "on the right screen",
     "other": "on the other screen",
     "right": "on the right side",
     "left": "on the left side",
 }
-_OPEN = re.compile(rf"^(?P<what>.+?)\s*(?:(?:ఓప[ెి]?న్|స్టార్ట్|ఓపించ)(?:{_DO})?|తెర[ువ]\S{{0,5}}){_END}")
+# "ఛానల్ ఓపెన్" run together is heard as "ఛానల్ లోపన్".
+_OPENED = r"(?:ల?ఓప[ెి]?న్|లోప[ెి]?న్)"
+_OPEN = re.compile(rf"^(?P<what>.+?)\s*(?:(?:{_OPENED}|స్టార్ట్|ఓపించ)(?:{_DO})?|తెర[ువ]\S{{0,5}}){_END}")
 _CLOSE = re.compile(rf"^(?P<what>.+?)\s*(?:(?:క్లోజ్|బంద్)(?:{_DO})?|మూస(?:ె|ే)(?:య్?య?[ిీు]?)?|మూసివేయి|మూయి|మూయండి|మూసేయండి){_END}")
 _FULL = re.compile(rf"^(?P<what>.*?)\s*(?:(?:మ్యాక్సిమైజ్|మాక్సిమైజ్|మ్యాక్సిమైస్|పెద్దది|పెద్దగా|పెద్ద|ఫుల్\s*{_SCREEN})(?:{_DO}|{_PUT})){_END}")
 _HIDE = re.compile(rf"^(?P<what>.*?)\s*(?:(?:మినిమైజ్|మినిమైస్|చిన్నది|చిన్నగా)(?:{_DO}|{_PUT})|దాచు|దాచెయ్){_END}")
@@ -213,6 +222,50 @@ _SEARCH = re.compile(
 )
 _THIS = re.compile(r"^(?:|ఇది|ఇదే|దీన్ని|దీనిని|ఈ\s*(?:విండో|పేజీ|స్క్రీన్)|విండో)$")
 _EDGES = re.compile(r"^(?:ఆ|ఈ|నా|ఒకసారి|కొంచెం|ప్లీజ్)\s+|\s*(?:\s(?:ని|ను|నీ|కి|కు|లో|యాప్|విండో|పేజీ|ఒకసారి|కొంచెం|ప్లీజ్))$")
+
+
+_TUBE = re.compile(r"యూ?ట్యూ?బ్(?:లో|లోకి|ని|కి)?")
+_CHANNEL = re.compile(r"[ఛచ]ా?న[ెే]?ల్(?:లో|లోకి|ని|ను|కి)?")
+_DOES = re.compile(rf"{_OPENED}(?:{_DO})?|చూపించు|చూపు|వెళ్ళు|వెళ్లు|పెట్టు")
+_BETWEEN = re.compile(
+    rf"{_DO}|చ[ేె]సి|దాంట్లో|దానిలో|దాన్లో|అందులో|అక్కడ|లో(?:కి)?|ని|ను|కి|ఒక|ఒకసారి|వెళ్ళి|వెళ్లి|మరియు|తర్వాత|ఇప్పుడు|నా|మన|మా|బ్రౌజర్\S{{0,2}}"
+)
+_OURS = re.compile(r"(?:^|\s)(?:ఈ|ఆ|నా|మన|మా|నెక్స్ట్|ఫస్ట్|మొదటి|తర్వాతి|రెండో)\s")
+_PLAY = re.compile(rf"\s*(?:(?:లో|నుంచి|నుండి)\s+)?(?:(?:ఒక|ఏదైనా|ఏదో)\s+)?వీడియో(?:ని|ను|స్)?\s*ప్లే(?:{_DO})?{_END}")
+
+
+def _page(text: str, names) -> str | None:
+    """YouTube, the user's channel or one of their names to open, however many
+    steps it was said in ("open YouTube, in it open Anna Bakes, play a video")."""
+    play = _PLAY.search(text)
+    words = (text[: play.start()] if play else text).split()
+    tube = channel = does = False
+    what = []
+    for word in words:
+        if _TUBE.fullmatch(word):
+            tube = True
+        elif _CHANNEL.fullmatch(word):
+            channel = True
+        elif _DOES.fullmatch(word):
+            does = True
+        elif not _BETWEEN.fullmatch(word):
+            what.append(word)
+    if not (does or play):
+        return None
+    if what:
+        name = names.right(" ".join(what)) if names is not None else ""
+        if names is not None and name in [known for known, *_ in names.known]:
+            page = f"open {name}" if names.page(name) else f"open YouTube and search for {name}"
+        elif play and not does and not _OURS.search(text):
+            # "చేపల పులుసు వీడియో ప్లే చేయి": YouTube finds it as it was said.
+            page = f"open YouTube and search for {' '.join(what)}"
+        else:
+            return None
+    elif tube:
+        page = "open YouTube channel" if channel else "open YouTube"
+    else:
+        return None
+    return f"{page} and play a video" if play else page
 
 
 def _what(text: str) -> str | None:
@@ -231,6 +284,11 @@ def command(text: str, names=None) -> str | None:
     m = _SCROLL.match(text)
     if m:
         return "scroll down" if m["down"] else "scroll up"
+    on = _ON_SCREEN.search(text)
+    there = f" {_IN_ENGLISH[next(n for n, _ in _SCREENS if on[n])]}" if on else ""
+    page = None if goes_on(text) else _page(f"{text[: on.start()]} {text[on.end() :]}" if on else text, names)
+    if page:
+        return page + there
     m = _SEARCH.match(text)
     if m and names is not None:
         what = names.right(m["what"])
@@ -248,7 +306,7 @@ def command(text: str, names=None) -> str | None:
         there = _PUT_THERE.match(m["what"])  # "open the browser on the second screen"
         place = next((n for n, _ in _PLACES if there[n]), "") if there else ""
         what = names.right(m["what"]) if names is not None else m["what"]
-        if place in ("first", "second"):
+        if place in dict(_SCREENS):
             what = there["what"]
         elif place:
             return None

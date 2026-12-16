@@ -29,6 +29,12 @@ pub trait Capture {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
+    /// The display with the window in front, for full screen: what the agent
+    /// opens may come up on another screen than the last frame showed. None:
+    /// keep to the one shown last. Default: always that one.
+    fn front_display(&self) -> Option<u32> {
+        None
+    }
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.

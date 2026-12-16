@@ -4,6 +4,8 @@ side, open "Name" for the macOS app client, is in test_background_recovery.)"""
 
 import asyncio
 
+import pytest
+
 from freefall.brain.loop import global_shortcut, same_app
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
@@ -35,13 +37,14 @@ def test_global_shortcuts_are_recognised_per_platform():
     assert not global_shortcut(parse_line('type "cmd+space"', width=100, height=100), "macos")
 
 
-def test_background_refusal_on_windows_does_not_suggest_open(monkeypatch):
-    as_brain_host(monkeypatch, "windows")
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+def test_background_refusal_suggests_open_only_where_the_client_has_it(monkeypatch, platform):
+    as_brain_host(monkeypatch, platform)
     scripts = ['press alt+tab\ndone "switched"\n', 'click 10 10\ndone "ok"\n']
     brain, provider, backend, _ = make(
         scripts,
         background=True,
-        platform="windows",
+        platform=platform,
         app_client=True,
         app_response_timeout_s=0.05,
         early_done_threshold=None,
@@ -50,7 +53,7 @@ def test_background_refusal_on_windows_does_not_suggest_open(monkeypatch):
     asyncio.run(brain.run("switch to Notepad"))
     ctx2 = provider.calls[1]["messages"][1].content
     refusal = next(line for line in ctx2.splitlines() if "refused: in Background mode" in line)
-    assert "open" not in refusal.split("refused:")[1]
+    assert ('write open "App Name"' in refusal) == (platform == "windows")
 
 
 def test_background_refuses_spotlight_and_skips_the_rest_of_the_turn(monkeypatch):

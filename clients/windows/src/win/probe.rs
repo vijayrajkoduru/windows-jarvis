@@ -110,7 +110,7 @@ pub fn raw_windows() -> Vec<RawWindow> {
     hwnds.into_iter().map(raw_window).collect()
 }
 
-fn class_name(h: HWND) -> String {
+pub fn class_of(h: HWND) -> String {
     let mut buf = [0u16; 256];
     // SAFETY: buf is a valid out buffer; a stale handle yields 0 characters.
     let n = unsafe { GetClassNameW(h, &mut buf) };
@@ -128,14 +128,14 @@ fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
     let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM(&mut children as *mut Vec<HWND> as isize)) };
     children
         .into_iter()
-        .map(|c| (class_name(c), pid_of(c), c.0 as isize))
+        .map(|c| (class_of(c), pid_of(c), c.0 as isize))
         .collect()
 }
 
 /// The app process a top-level window belongs to, and the window UI
 /// Automation starts from (a Store app's CoreWindow, else the window).
 pub fn owner_of(h: HWND) -> (u32, isize) {
-    let class = class_name(h);
+    let class = class_of(h);
     let pid = pid_of(h);
     let raw = RawWindow {
         hwnd: h.0 as isize,
@@ -172,7 +172,7 @@ fn raw_window(h: HWND) -> RawWindow {
             let _ = GetWindowRect(h, &mut r);
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        let class = class_name(h);
+        let class = class_of(h);
         let pid = pid_of(h);
         RawWindow {
             hwnd: h.0 as isize,

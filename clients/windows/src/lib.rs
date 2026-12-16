@@ -25,6 +25,7 @@ pub mod app_model;
 pub mod app_update;
 pub mod background;
 pub mod brain_launch;
+pub mod browser_tabs;
 pub mod forms;
 pub mod frame;
 pub mod hooks;
@@ -49,7 +50,7 @@ pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        None => "your full screen (the one with the window in front)".into(),
     };
     let acting = match a.mode {
         Mode::Drive => " It moves your mouse and types on your keyboard (drive mode).",

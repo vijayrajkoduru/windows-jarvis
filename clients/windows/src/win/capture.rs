@@ -28,10 +28,13 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, MONITORINFOF_PRIMARY};
 use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
@@ -339,6 +342,8 @@ impl WinCapture {
             .get(display.wrapping_sub(1) as usize)
             .ok_or("capture: unknown display")?;
         let key = -(display as isize);
+        // Only the screen that is shown is captured (and has Windows' border).
+        self.streams.retain(|k, _| *k >= 0 || *k == key);
         if !self.streams.contains_key(&key) {
             // SAFETY: a monitor handle from EnumDisplayMonitors.
             let item: GraphicsCaptureItem =
@@ -416,6 +421,24 @@ impl Capture for WinCapture {
             (m.rect[2] - m.rect[0]) as f64,
             (m.rect[3] - m.rect[1]) as f64,
         ])
+    }
+
+    /// The desktop and the taskbar belong to no screen in particular, and
+    /// JARVIS' own windows are not what it works in.
+    fn front_display(&self) -> Option<u32> {
+        // SAFETY: plain queries; a window that just closed gives no monitor of ours.
+        let monitor = unsafe {
+            let front = GetForegroundWindow();
+            if front.is_invalid() || IsIconic(front).as_bool() || probe::pid_of(front) == GetCurrentProcessId() {
+                return None;
+            }
+            if winlist::is_shell(&probe::class_of(front)) {
+                return None;
+            }
+            MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST)
+        };
+        let index = self.monitors.iter().position(|m| m.handle == monitor)?;
+        Some(index as u32 + 1)
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
@@ -637,5 +660,35 @@ mod tests {
         let start = Instant::now();
         assert_eq!(center(stream.latest(&d3d).unwrap()), YELLOW);
         assert!(start.elapsed() < HELD_FRAME_WAIT, "{:?}", start.elapsed());
+    }
+
+    /// Every screen can be shown, one after the other, and the one with the
+    /// window in front is one of them. Nothing is saved or sent.
+    #[test]
+    #[ignore = "captures the desktop"]
+    fn each_screen_can_be_the_one_shown() {
+        use freefall_client_core::privacy::{CaptureScope, plan_capture};
+
+        super::super::init().unwrap();
+        let mut c = WinCapture::new(None).unwrap();
+        let displays = c.displays();
+        println!("in front: {:?} of {}", c.front_display(), displays.len());
+        for id in displays.iter().chain(&displays).map(|d| d.id) {
+            let bounds = c.display_bounds(id).unwrap();
+            let plan = plan_capture(&CaptureScope::FullScreen { display: id }, bounds, &[]).unwrap();
+            let started = Instant::now();
+            let f = c.grab(id, &plan).unwrap();
+            println!(
+                "{id}: {bounds:?} as {}x{} in {:?}",
+                f.width,
+                f.height,
+                started.elapsed()
+            );
+            assert!((f.width as f64 / f.height as f64 - bounds[2] / bounds[3]).abs() < 0.02);
+            assert_eq!(c.streams.len(), 1, "only the screen that is shown is captured");
+        }
+        if let Some(front) = c.front_display() {
+            assert!(displays.iter().any(|d| d.id == front));
+        }
     }
 }

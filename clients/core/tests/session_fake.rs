@@ -471,6 +471,65 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
 }
 
 #[test]
+fn a_full_screen_frame_shows_the_display_with_the_window_in_front() {
+    // Two screens, and the browser comes up on the second: the next frame and
+    // a click in it are there, and with no window in front it stays there.
+    use freefall_client_core::backend::{Capture, Frame};
+    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Two {
+        inner: fakes::FakeCapture,
+        front: Rc<Cell<Option<u32>>>,
+    }
+
+    impl Capture for Two {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            let at = |id: u32| DisplayInfo {
+                id,
+                origin: [(id - 1) as f64 * 1280.0, 0.0],
+                ..self.inner.display.clone()
+            };
+            vec![at(1), at(2)]
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            let d = self.displays().into_iter().find(|d| d.id == display)?;
+            Some([d.origin[0], d.origin[1], d.width_pt, d.height_pt])
+        }
+        fn front_display(&self) -> Option<u32> {
+            self.front.get()
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            Vec::new()
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+            assert_eq!(Some(plan.region), self.display_bounds(display));
+            self.inner.grab(display, plan)
+        }
+    }
+
+    let front = Rc::new(Cell::new(Some(1)));
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    let (mut backends, _h) = fakes::backends(None);
+    backends.capture = Box::new(Two {
+        inner: fakes::FakeCapture::new(),
+        front: front.clone(),
+    });
+    let mut c = Client::new(ClientConfig::new("freefall-windows/0.1"), client_end, backends);
+    c.start(T).unwrap();
+    brain.expect("session.create");
+    for (now, shown) in [(Some(1), 1), (Some(2), 2), (None, 2), (Some(1), 1)] {
+        front.set(now);
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        assert_eq!(brain.expect("media.frame.meta")["display"], json!(shown), "{now:?}");
+    }
+}
+
+#[test]
 fn each_capture_cycle_reads_the_live_display_layout() {
     // Public #748: a monitor moved after startup. The session refreshes the
     // layout before it reads bounds, so the frame's region follows the
@@ -988,6 +1047,48 @@ fn a_wait_holds_back_later_commands_and_the_session_stays_responsive() {
         "{took:?}"
     );
     assert_eq!(ids(brain.expect("computer.command.results")), ["c2", "c3", "c4"]);
+}
+
+#[test]
+fn on_windows_a_hand_on_the_mouse_does_not_stop_a_task() {
+    let moves = |c: &mut Client<_>| {
+        let mut last = Decision::Ignore;
+        for i in 0..20 {
+            let e = UserEvent {
+                kind: UserEventKind::MouseMove,
+                tag: 0,
+                t: 1.0 + i as f64 * 0.01,
+            };
+            last = c.on_user_event(e).unwrap();
+            if last != Decision::Ignore {
+                break;
+            }
+        }
+        last
+    };
+    // (platform, the agent holds the button of a drag) -> stopped
+    for (platform, drags, stopped) in [
+        ("windows", false, false),
+        ("windows", true, true),
+        ("linux", false, true),
+    ] {
+        let (mut c, mut brain, _h) = drive_session();
+        c.cfg.platform = Some(platform.into());
+        let first = if drags { "hold mouse" } else { "wait 1" };
+        brain.say(
+            "computer.commands",
+            json!({"cmds": [cmd("c1", first), cmd("c2", "wait 60"), cmd("c3", "press a")]}),
+        );
+        c.pump(T).unwrap();
+        assert_eq!(moves(&mut c) == Decision::Interrupt, stopped, "{platform} {drags}");
+        if !stopped {
+            assert_eq!(
+                c.on_user_event(CLICK).unwrap(),
+                Decision::Interrupt,
+                "a click still does"
+            );
+        }
+    }
 }
 
 #[test]

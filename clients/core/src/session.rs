@@ -18,7 +18,7 @@ use crate::open::{self, Kind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 use crate::voice;
 
@@ -242,6 +242,11 @@ impl<T: Transport> Client<T> {
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
+        if let CaptureScope::FullScreen { display } = &mut self.cfg.scope
+            && let Some(front) = self.b.capture.front_display()
+        {
+            *display = front;
+        }
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
@@ -709,6 +714,16 @@ impl<T: Transport> Client<T> {
         // not cancel it.
         let acts = |c: &WireCommand| !matches!(lines::parse(&c.line), Ok(Line::Open { .. }));
         let busy = interrupts && (self.queue.iter().any(acts) || !self.b.input.held().is_empty());
+        // JARVIS is spoken to, so a hand rests on the mouse or touchpad while it
+        // works: on Windows moving alone is no takeover, except while the agent
+        // drags. Every click of the agent carries its own place. A click, a key
+        // or the wheel still is one.
+        if e.kind == UserEventKind::MouseMove
+            && self.cfg.platform.as_deref() == Some("windows")
+            && self.b.input.held().is_empty()
+        {
+            return Ok(Decision::Ignore);
+        }
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),

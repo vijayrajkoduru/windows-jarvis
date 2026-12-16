@@ -431,10 +431,143 @@ def test_what_is_opened_goes_to_the_screen_it_is_asked_for(monkeypatch, names):
     assert moved[-1] == ("File Explorer", "second")
 
 
+@pytest.fixture
+def channel(tmp_path, monkeypatch):
+    """One known name, which is a YouTube channel."""
+    file = tmp_path / "channel.json"
+    heard = "\\bann?a\\s+kitchen\\b|\u0c05\u0c28\u0c4d\u0c28 \u0c15\u0c3f\u0c1a[^ ]*"
+    file.write_text(
+        ears.json.dumps({"Anna Kitchen": {"heard": heard, "open": f"{TUBE}Anna+Kitchen"}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(ears, "NAMES_FILE", file)
+    return ears.jarvis_links.Names(file)
+
+
+@pytest.mark.parametrize(
+    "said, what, place",
+    [
+        ("open YouTube on the right screen", "open YouTube", "right_screen"),
+        ("open the browser in left screen", "open the browser", "left_screen"),
+        ("on the right side screen, open YouTube", "open YouTube", "right_screen"),
+        ("open right side screen, YouTube channel browser", "open YouTube channel browser", "right_screen"),
+        ("open YouTube and search for second screen setup", "open YouTube and search for second screen setup", ""),
+        ("remember only left screen", "remember only", "left_screen"),
+        ("left screen is dark", "left screen is dark", ""),
+    ],
+)
+def test_the_screen_a_command_names(said, what, place):
+    assert win.on_screen(said) == (what, place)
+
+
+@pytest.mark.parametrize(
+    "place, count, goes_to",
+    [("left_screen", 2, (-1920, 0, 0, 1040)), ("right_screen", 2, (0, 0, 1536, 816)), ("right_screen", 1, None)],
+)
+def test_left_and_right_screens_are_where_they_stand(place, count, goes_to):
+    screens = [(0, 0, 1536, 816), (-1920, 0, 0, 1040)][:count]
+
+    class Two(win.Desktop):
+        def __init__(self):
+            pass
+
+        def monitor(self, hwnd):
+            return screens[0]
+
+    desktop = Two()
+
+    class User32:
+        def GetMonitorInfoW(self, screen, info):
+            box = screens[screen.value - 1]
+            r = info._obj.work
+            r.left, r.top, r.right, r.bottom = box
+
+        def EnumDisplayMonitors(self, dc, clip, each, data):
+            for i in range(count):
+                each(i + 1, None, None, None)
+
+    desktop.user32 = User32()
+    assert desktop.screen(7, place) == goes_to
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("open YouTube channel", f"open {TUBE}Anna+Kitchen"),
+        ("open my channel", f"open {TUBE}Anna+Kitchen"),
+        ("open YouTube", "open YouTube"),
+        ("open YouTube channel tomato curry", f"open {TUBE}tomato+curry"),
+    ],
+)
+def test_the_users_own_channel(channel, said, done):
+    assert ears.jarvis_links.opens(said, channel) == done
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("play a fish curry video", ("open YouTube and search for fish curry", True)),
+        ("play tomato curry videos on YouTube", ("open YouTube and search for tomato curry", True)),
+        ("open YouTube and play a video", ("open YouTube", True)),
+        ("play the next video", ("play the next video", False)),
+        ("play this video", ("play this video", False)),
+        ("play a video", ("play a video", False)),
+    ],
+)
+def test_what_to_play_is_searched_for_first(said, done):
+    assert ears.jarvis_links.plays(said) == done
+
+
+def test_without_a_channel_of_their_own_it_is_youtube(names):
+    assert ears.jarvis_links.opens("open YouTube channel", names) == "open YouTube"
+
+
+def test_a_page_opens_once_and_then_a_video_plays(monkeypatch, channel):
+    moved = []
+    monkeypatch.setattr(ears.Jarvis, "to_screen", lambda self, cmd, screen, go_on: moved.append(screen))
+    done = {"value": {"task_id": 1, "state": "done"}}
+    _, sent, _ = hear(monkeypatch, "Jarvis, open YouTube, go to Anna Kitchen, play a video in screen 1", reply=done)
+    tasks = [text for op, text in sent if op == "run_task"]
+    assert tasks == [f"open {TUBE}Anna+Kitchen", ears.PLAY] and moved == ["first"]
+    _, sent, _ = hear(monkeypatch, "Jarvis, play a video", reply=done)
+    assert [text for op, text in sent if op == "run_task"] == ["play a video"], "nothing to open: the model"
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("యూట్యూబ్ ఛానల్ ఓపెన్ చేయి", "open YouTube channel"),
+        ("యూట్యూబ్ ఛానల్ లోపన్ చేయి", "open YouTube channel"),
+        ("యూట్యూబ్ ఓపెన్ చేసి అన్న కిచెన్ ఓపెన్ చేయి", "open Anna Kitchen"),
+        ("రైట్ సైడ్ స్క్రీన్లో యూట్యూబ్ ఛానల్ ఓపెన్ చేసి అన్న కిచెన్ ఓపెన్ చేయం", "open Anna Kitchen on the right screen"),
+        ("యూట్యూబ్ ఛానల్ ఓపెన్ చేసి అన్న కిచెన్ లో వీడియో ప్లే చేయ", "open Anna Kitchen and play a video"),
+        (
+            "రైట్ సైడ్ స్క్రీన్లో యూట్యూబ్ ఓపెన్ చేసి దాంట్లో అన్న కిచెన్ ఛానల్ ఓపెన్ చేసి ఒక వీడియో ప్లే చేయ",
+            "open Anna Kitchen and play a video on the right screen",
+        ),
+        ("ఎడమ స్క్రీన్ లో యూట్యూబ్ ఓపెన్ చేయి", "open YouTube on the left screen"),
+        ("బ్రౌజర్ ని కుడి స్క్రీన్ లో పెట్టు", "keep browser on the right screen"),
+        ("బ్రౌజర్ ని కుడి వైపు పెట్టు", "keep browser on the right side"),
+        ("యూట్యూబ్ ఓపెన్ చేసి", None),  # goes on
+        ("చేపలు పులుసు వీడియో ప్లే చేయం", "open YouTube and search for చేపలు పులుసు and play a video"),
+        ("యూట్యూబ్ లో టమాటా పప్పు వీడియో ప్లే చేయి", "open YouTube and search for టమాటా పప్పు and play a video"),
+        ("బ్రౌజర్ ఓపెన్ చేసి యూట్యూబ్ ఛానల్", "open YouTube channel"),
+        ("మొదటి వీడియో ప్లే చేయి", None),  # on the page in front: the model
+        ("వీడియో ప్లే చేయి", None),
+        ("మనకి రెండు స్క్రీన్లు ఉన్నాయి ఒకటి లెఫ్ట్ సైడ్ స్క్రీన్ ఒకటి రైట్ సైడ్ స్క్రీన్", None),
+    ],
+)
+def test_a_page_asked_for_in_telugu_in_many_steps(channel, said, done):
+    assert ears.jarvis_telugu.command(said, channel) == done
+
+
+def test_a_piece_of_the_name_is_not_part_of_the_command():
+    assert ears.jarvis_telugu.without_name("జావి రైట్ సైడ్ స్క్రీన్లో") == "రైట్ సైడ్ స్క్రీన్లో"
+
+
 def test_the_sign_says_when_the_users_hands_stopped_a_task(monkeypatch):
     notes = [{"text": "stopped: the user used the mouse or keyboard"}]
     stopped = {"value": {"task_id": 1, "state": "stopped", "title": "x", "notes": notes}}
-    assert hear(monkeypatch, "Jarvis, open Foo", reply=stopped)[2][-1][1].startswith("You used the mouse or keyboard")
+    assert hear(monkeypatch, "Jarvis, open Foo", reply=stopped)[2][-1][1].startswith("You clicked or typed")
 
 
 def test_open_alone_waits_for_what_to_open(monkeypatch):

@@ -17,6 +17,7 @@ pub mod overlay;
 pub mod probe;
 pub mod speech;
 pub mod startup;
+pub mod tabs;
 pub mod tray;
 pub mod update;
 

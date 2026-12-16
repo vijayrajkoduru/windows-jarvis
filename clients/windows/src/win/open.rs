@@ -30,7 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::probe;
+use super::{probe, tabs};
+use crate::browser_tabs;
 use crate::keys::EXTRA_INFO;
 use crate::open_names::{self as names, Folder};
 use crate::winlist::{self, RawWindow};
@@ -40,6 +41,8 @@ use crate::winlist::{self, RawWindow};
 const START_WAIT: Duration = Duration::from_secs(8);
 /// How long the launch itself may take (a UAC question holds it).
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);
+/// How long finding a page among the open tabs may take (a browser that hangs).
+const TABS_WAIT: Duration = Duration::from_secs(8);
 const APPS: &str = "shell:AppsFolder\\";
 const WINDOW: &str = "window:";
 const EXPLORER_ID: &str = "Microsoft.Windows.Explorer";
@@ -221,12 +224,29 @@ fn window_of(app: &App) -> Option<isize> {
         .map(|(w, _)| w.hwnd)
 }
 
+/// Show an address in the tab that has it, or that is its site's. False: no such tab.
+fn in_open_tab(address: &str, browser: &App) -> bool {
+    let windows: Vec<isize> = shown()
+        .iter()
+        .filter(|(w, title)| is_of(w, title, browser))
+        .map(|(w, _)| w.hwnd)
+        .collect();
+    if windows.is_empty() {
+        return false;
+    }
+    let address = address.to_string();
+    on_shell_thread(TABS_WAIT, move || {
+        tabs::show(&address, browser_tabs::site(&address).as_ref(), &windows)
+    })
+    .unwrap_or(false)
+}
+
 fn in_front(h: isize) -> bool {
     // SAFETY: a plain query.
     unsafe { GetForegroundWindow() }.0 as isize == h
 }
 
-fn until(wait: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub(super) fn until(wait: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + wait;
     loop {
         if done() {
@@ -259,7 +279,7 @@ fn may_set_front() {
     }
 }
 
-fn to_front(h: isize) -> Result<(), String> {
+pub(super) fn to_front(h: isize) -> Result<(), String> {
     let hwnd = probe::hwnd(h);
     // SAFETY: show and activate calls on a window handle; a stale one fails harmlessly.
     unsafe {
@@ -405,11 +425,21 @@ impl Opener for WinOpener {
             return launch_and_show(&found.id, front, |w, _| w.class == EXPLORER_CLASS);
         }
         if found.kind != Kind::App {
+            let app = browser().filter(|_| front && found.kind == Kind::Url);
+            if app.as_ref().is_some_and(|app| in_open_tab(&found.id, app)) {
+                return Ok(());
+            }
             // The browser shows the page itself; it may be behind, though.
             launch(&found.id, front)?;
-            let Some(app) = browser().filter(|_| front && found.kind == Kind::Url) else {
-                return Ok(());
+            let Some(app) = app else { return Ok(()) };
+            let shows = || {
+                shown()
+                    .iter()
+                    .any(|(w, title)| in_front(w.hwnd) && is_of(w, title, &app))
             };
+            if until(Duration::from_secs(2), shows) {
+                return Ok(());
+            }
             let mut window = None;
             until(START_WAIT, || {
                 window = window_of(&app);

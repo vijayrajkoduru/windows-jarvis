@@ -21,9 +21,18 @@ _DISPLAY = r"(?:screen|monitor|display)"
 # The first screen is the main one, with the taskbar's clock.
 _SCREEN_1 = rf"(?:the\s+|my\s+)?(?:first|1st|main|laptop)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:1|one)"
 _SCREEN_2 = rf"(?:the\s+|my\s+)?(?:second|2nd)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:2|two)"
-_PLACES = (
+# With two screens side by side: "the left screen", "right side screen".
+_SCREEN_LEFT, _SCREEN_RIGHT = (
+    rf"(?:the\s+|my\s+)?{side}(?:[\s-]+hand)?(?:\s+side)?\s+{_DISPLAY}" for side in ("left", "right")
+)
+_SCREENS = (
     ("first", _SCREEN_1),
     ("second", _SCREEN_2),
+    ("left_screen", _SCREEN_LEFT),
+    ("right_screen", _SCREEN_RIGHT),
+)
+_PLACES = (
+    *_SCREENS,
     ("screen", rf"(?:the\s+|my\s+)?(?:other|another|next|big|external)\s+{_DISPLAY}"),
     ("full", r"(?:the\s+)?(?:full|whole|entire)\s*(?:screen|size)?|maximi[sz]ed?"),
     ("right", rf"(?:the\s+|my\s+)?right(?:\s+{_SIDE})?"),
@@ -37,9 +46,14 @@ _MOVE = re.compile(
     re.IGNORECASE,
 )
 # "open YouTube in screen 1": the screen, apart from what to open.
-_ON_SCREEN = re.compile(
-    rf"[\s,]+(?:(?:to|on|in|at)\s+)?(?:(?P<first>{_SCREEN_1})|(?P<second>{_SCREEN_2}))[\s.]*$", re.IGNORECASE
+_SCREEN = "|".join(f"(?P<{name}>{rx})" for name, rx in _SCREENS)
+_ON_SCREEN = re.compile(rf"[\s,]+(?:(?:to|on|in|at)\s+)?(?:{_SCREEN})[\s.]*$", re.IGNORECASE)
+# The screen first: "on the right screen, open YouTube", "open right side screen, YouTube".
+_SCREEN_THEN = re.compile(
+    rf"^(?P<open>open\s+)?(?:(?:to|on|in|at)\s+)?(?:{_SCREEN})[\s,.]+(?:and\s+)?(?P<what>\S.*)$",
+    re.IGNORECASE,
 )
+_OPENS = re.compile(r"^(?:open|go\s+to|show|search)\b", re.IGNORECASE)
 _SIZE = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+)*"
     # Whisper writes "maxima is", "Max-Mace" for maximize.
@@ -82,14 +96,21 @@ _SHELL = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Wind
 
 
 def on_screen(text: str) -> tuple[str, str]:
-    """`text` without the screen it names at its end, and that screen: first, second or ""."""
+    """`text` without the screen it names at its end or its start, and that
+    screen: first, second, left_screen, right_screen or ""."""
     m = _ON_SCREEN.search(text)
-    return (text[: m.start()], "first" if m["first"] else "second") if m else (text, "")
+    if m:
+        return text[: m.start()], next(name for name, _ in _SCREENS if m[name])
+    m = _SCREEN_THEN.match(text)
+    if m and (m["open"] or _OPENS.match(m["what"])):
+        what = m["what"] if _OPENS.match(m["what"]) else f"open {m['what']}"
+        return what, next(name for name, _ in _SCREENS if m[name])
+    return text, ""
 
 
 def parse(text: str) -> tuple[str, str] | None:
     """(place, what) for a window command: the place is left, right, other,
-    full, hide, screen, first, second or close; what is "" for the window in
+    full, hide, screen, first, second, left_screen, right_screen or close; what is "" for the window in
     front (never to close). None: not one."""
     text = _AGAIN.sub("", text.strip().strip(" .,!?"))
     text, misheard = _MISHEARD.subn("keep ", text)
@@ -218,7 +239,8 @@ class Desktop:
 
     def screen(self, hwnd: int, place: str) -> tuple[int, int, int, int] | None:
         """The work area of the screen to go to: the first (main) one, the
-        second, or any but the window's own; None: there is none."""
+        second, the one at the left or the right, or any but the window's
+        own; None: there is none."""
         here, screens = self.monitor(hwnd), []
 
         @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
@@ -231,6 +253,9 @@ class Desktop:
         self.user32.EnumDisplayMonitors(None, None, each, None)
         if place == "screen":
             return next((s for s in screens if s != here), None)
+        if place in ("left_screen", "right_screen"):
+            screens.sort()
+            return screens[0 if place == "left_screen" else -1] if len(screens) > 1 else None
         # The main screen is the one that holds the point 0, 0.
         screens.sort(key=lambda s: not (s[0] <= 0 < s[2] and s[1] <= 0 < s[3]))
         return next(iter(screens[place == "second" :]), None)
@@ -254,8 +279,10 @@ class Desktop:
             # Still there: the app asks about unsaved work, so let it be seen.
             return self._until(lambda: not u.IsWindow(h) or not u.IsWindowVisible(h), 2.5)
         was = self.seen(hwnd)
-        to_screen = place in ("screen", "first", "second")
+        to_screen = place in ("screen", "first", "second", "left_screen", "right_screen")
         work = self.screen(hwnd, place) if to_screen else self.monitor(hwnd)
+        if work is None and place in ("left_screen", "right_screen"):  # one screen: its side
+            place, to_screen, work = place.removesuffix("_screen"), False, self.monitor(hwnd)
         if work is None:
             return False
         if u.IsIconic(h) or (u.IsZoomed(h) and place != "full"):

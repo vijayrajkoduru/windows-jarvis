@@ -101,6 +101,11 @@ COMPOSE = re.compile(
     r"|\b(?:and|then)\s+(?:then\s+)?(?:press|hit|save|click|close|send|open|search|go|delete|select|copy|make|print)\b",
     re.IGNORECASE,
 )
+# The page is open by then; the model only has to pick a video on it.
+PLAY = (
+    "On the YouTube page in the browser window in front, click one video so that it plays: not an advertisement, "
+    "not a Short, not a channel. The page is open already: do not open any address."
+)
 # What Whisper writes for noise or silence; never a task.
 NOISE = re.compile(
     r"^\W*(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|\w|thank you\W*|thanks for watching\W*|you|bye\W*|okay\W*|)\W*$",
@@ -110,12 +115,13 @@ NOISE = re.compile(
 
 # Whisper's hint (start-voice.ps1), written out for a sound it could not make out.
 HINT = re.compile(r"^\W*(?:is a computer assistant|names?\W+jarvis)\b", re.IGNORECASE)
+_UPPER = re.compile(r"^(?:upper|oh pen|often)\s+(?=\w)", re.IGNORECASE)  # "open" at times
 _VERB = re.compile(r"^(open|close|maximi[sz]e|minimi[sz]e|play|search)(?:e?d)?\s*[,.]?\s+", re.IGNORECASE)
 
 
 def as_command(cmd: str) -> str:
     """ "opened the browser", "Close, WhatsApp": how Whisper writes a command at times."""
-    return _VERB.sub(r"\1 ", cmd)
+    return _VERB.sub(r"\1 ", _UPPER.sub("open ", cmd))
 
 
 def looped(text: str) -> bool:
@@ -616,14 +622,15 @@ class Jarvis:
             work.start()
             return what
         to_open, screen = jarvis_windows.on_screen(cmd) if kind == "task" else (cmd, "")
+        to_open, play = jarvis_links.plays(to_open) if kind == "task" else (to_open, False)
         direct = jarvis_links.opens(to_open, self.names) if kind == "task" else None
-        if screen and (direct or OPEN_ONE.match(to_open)):
+        if direct and (screen or play) or screen and not play and OPEN_ONE.match(to_open):
             self.sign.show("sent", f"On it: {cmd}")
             beep("sent")
-            args = (direct or to_open, screen, cmd, self.request)
+            args = (direct or to_open, screen, cmd, self.request, play)
             threading.Thread(target=self.open_on_screen, args=args, daemon=True).start()
             return what
-        self.ask_app(kind, direct if direct and not screen else cmd, said)
+        self.ask_app(kind, direct or cmd, said)
         return what
 
     def place_window(self, cmd: str) -> bool:
@@ -688,8 +695,9 @@ class Jarvis:
             log.warning("could not finish: %s", type(exc).__name__)
             self.sign.show("error", "JARVIS could not finish that")
 
-    def open_on_screen(self, cmd: str, screen: str, said: str, request: int) -> None:
-        """Open it, then put its window on that screen."""
+    def open_on_screen(self, cmd: str, screen: str, said: str, request: int, play: bool = False) -> None:
+        """Open it, then put its window on that screen ("": leave it where it
+        is), then let the model play a video on the page."""
 
         def go_on() -> bool:
             return request == self.request
@@ -702,19 +710,26 @@ class Jarvis:
                 if go_on():
                     self.sign.show("error", f"Could not finish: {said}")
                 return
-            one = OPEN_ONE.match(cmd)
-            name = one[1] if one else "browser"
-            desktop, end = jarvis_windows.Desktop(), time.monotonic() + 6.0
-            # A website by its name opens in the browser.
-            while not (hwnd := desktop.find(name) or (desktop.find("browser") if one is None else None)):
-                if time.monotonic() > end or not go_on():
-                    break
-                time.sleep(0.2)
-            if go_on() and not (hwnd and desktop.place(hwnd, screen)):
-                self.sign.show("error", "It is open, but I could not move it to that screen")
+            if screen:
+                self.to_screen(cmd, screen, go_on)
+            if play and go_on():
+                self.ask_app("task", PLAY, said)
         except Exception as exc:
             log.warning("could not finish: %s", type(exc).__name__)
             self.sign.show("error", "JARVIS could not finish that")
+
+    def to_screen(self, cmd: str, screen: str, go_on) -> None:
+        """Put the window that `cmd` opened on that screen."""
+        one = OPEN_ONE.match(cmd)
+        name = one[1] if one else "browser"
+        desktop, end = jarvis_windows.Desktop(), time.monotonic() + 6.0
+        # A website by its name opens in the browser.
+        while not (hwnd := desktop.find(name) or (desktop.find("browser") if one is None else None)):
+            if time.monotonic() > end or not go_on():
+                break
+            time.sleep(0.2)
+        if go_on() and not (hwnd and desktop.place(hwnd, screen)):
+            self.sign.show("error", "It is open, but I could not move it to that screen")
 
     def ask_app(self, kind: str, cmd: str, said: str) -> None:
         """Send `cmd`; the sign shows it as it was `said`."""
@@ -753,7 +768,7 @@ class Jarvis:
         if isinstance(task, dict) and task.get("state") == "stopped" and request == self.request:
             log.warning("the task did not finish")
             used = any("mouse or keyboard" in str(note) for note in task.get("notes") or [])
-            why = "You used the mouse or keyboard, so I stopped" if used else f"Could not finish: {said}"
+            why = "You clicked or typed, so I stopped" if used else f"Could not finish: {said}"
             self.sign.show("error", why)
             beep("error")
 
