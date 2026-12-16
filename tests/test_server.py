@@ -153,6 +153,28 @@ def test_a_task_on_an_old_frame_first_waits_briefly_for_a_new_one(answers):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("op", [dict(op="run_task", text="scroll down"), dict(op="act", lines=["click 4 6"])])
+def test_after_a_stop_every_kind_of_work_tells_the_app_to_send_a_frame(op):
+    """An idle app sends one only when a label says work began: a command run
+    without a model, or an agent's act, must say so before waiting."""
+
+    async def run():
+        async with client() as (ws, s):
+            await s.call("stop")
+            await until(ws, "computer.label.updated", label="Paused")
+            work = asyncio.create_task(s.call(**op))
+            await until(ws, "computer.label.updated", label="Thinking")
+            await asyncio.sleep(0.02)  # one tick of the Windows clock, as above
+            await ws.send(frame(18))
+            batch = await until(ws, "computer.commands")
+            assert batch["cmds"][0]["seq"] == 18
+            await ack(ws, batch["cmds"][0])
+            await work
+            await until(ws, "computer.label.updated", label="Listening")
+
+    asyncio.run(run())
+
+
 def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 

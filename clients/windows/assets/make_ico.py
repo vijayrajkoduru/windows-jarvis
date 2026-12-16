@@ -1,4 +1,5 @@
-"""Make jarvis.ico from jarvis.png (the master: 512 px, transparent corners).
+"""Make jarvis.ico from jarvis.png, and from jarvis-small.png (bolder, fewer
+parts) for the sizes up to 32 px. draw_icon.py draws both, at 512 px.
 
 Every image in the .ico is a 32-bit BMP (straight alpha, bottom-up, empty
 mask), so the app can read the pixels without a PNG decoder
@@ -30,14 +31,14 @@ def bmp(im: Image.Image) -> bytes:
 
 def image(master: Image.Image, size: int) -> Image.Image:
     im = master.resize((size, size), Image.Resampling.LANCZOS)
-    if size <= 48:
+    if 32 < size <= 48:
         im = im.filter(ImageFilter.UnsharpMask(radius=0.6, percent=60, threshold=1))
     return im
 
 
 def main() -> None:
-    master = Image.open(HERE / "jarvis.png").convert("RGBA")
-    images = [bmp(image(master, s)) for s in SIZES]
+    full, small = (Image.open(HERE / name).convert("RGBA") for name in ("jarvis.png", "jarvis-small.png"))
+    images = [bmp(image(small if s <= 32 else full, s)) for s in SIZES]
     out = struct.pack("<HHH", 0, 1, len(SIZES))
     offset = 6 + 16 * len(SIZES)
     for s, data in zip(SIZES, images):

@@ -66,6 +66,20 @@ def test_noise_after_the_name_keeps_waiting(monkeypatch):
     assert (states, sent) == (["wake", "wake", "sent"], [("run_task", "open Chrome")])
 
 
+def test_a_task_cut_off_in_the_middle_waits_for_its_end(monkeypatch):
+    states, sent, seen = hear(monkeypatch, "Jarvis, open Notepad and type", "hello Vijay Kumar.")
+    assert (states, sent) == (["wake", "sent"], [("run_task", "open Notepad and type hello Vijay Kumar")])
+    assert seen[1][1] == "Go on: open Notepad and type\u2026"
+    # The name starts over; a stop drops what was begun.
+    assert hear(monkeypatch, "Jarvis, search for", "Jarvis, open Chrome")[1] == [("run_task", "open Chrome")]
+    assert hear(monkeypatch, "Jarvis, search for", "stop")[1] == [("stop", None)]
+
+
+@pytest.mark.parametrize("task", ["zoom in", "turn the sound on", "close that", "what is this called", "click search"])
+def test_a_finished_task_is_not_held_back(monkeypatch, task):
+    assert hear(monkeypatch, f"Jarvis, {task}.")[1] == [("run_task", task)]
+
+
 def test_stop_and_a_closed_app_are_shown(monkeypatch):
     assert hear(monkeypatch, "Jarvis, stop.")[:2] == (["stopped"], [("stop", None)])
     for reply in (FileNotFoundError(), ConnectionRefusedError(), {"offline": True}, {"error": "x"}):

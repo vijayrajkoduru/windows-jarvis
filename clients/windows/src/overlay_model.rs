@@ -161,8 +161,8 @@ pub fn round_rect_alpha(x: u32, y: u32, w: u32, h: u32, r: f32) -> u8 {
     (hits * 255 / 16) as u8
 }
 
-/// The app's icon: assets/jarvis.ico, made from the owner's artwork by
-/// assets/make_ico.py. Every image in it is a 32-bit BMP, 16 to 256 pixels.
+/// The app's icon: assets/jarvis.ico, drawn by assets/draw_icon.py and
+/// packed by assets/make_ico.py. Every image in it is a 32-bit BMP, 16 to 256 pixels.
 const ICO: &[u8] = include_bytes!("../assets/jarvis.ico");
 
 /// The smallest image of [`ICO`] at least `want` pixels wide (else the
@@ -187,7 +187,7 @@ fn ico_image(want: u32) -> (u32, &'static [u8], usize) {
 }
 
 /// The tray and window icon, `size` square, as premultiplied BGRA rows top
-/// down: the JARVIS artwork, with a cyan dot while JARVIS listens or works,
+/// down: the JARVIS artwork, with a gold dot while JARVIS listens or works,
 /// and grey while it is not connected.
 pub fn icon_bgra(size: u32, active: bool, connected: bool) -> Vec<u8> {
     let (side, ico, bits) = ico_image(size);
@@ -227,9 +227,9 @@ pub fn icon_bgra(size: u32, active: bool, connected: bool) -> Vec<u8> {
                 let grey = (p[0] * 29 + p[1] * 150 + p[2] * 77) / 256 * 3 / 4;
                 p = [grey, grey, grey, p[3]];
             }
-            // The dot over the art: cyan, with a dark rim to stand out on gold.
+            // The dot over the art: gold, with a dark rim to stand out on the ring.
             let mix = |base: u32, top: u32| (top * (dot + edge) * 255 + base * (16 - dot - edge) * 255) / 16 / 255;
-            let top = |i: usize| ([0xFF, 0xD3, 0x29][i] * dot + [0x14, 0x0B, 0x0B][i] * edge) / (dot + edge).max(1);
+            let top = |i: usize| ([0x3C, 0xBE, 0xFF][i] * dot + [0x14, 0x0B, 0x0B][i] * edge) / (dot + edge).max(1);
             if dot + edge > 0 {
                 p = [mix(p[0], top(0)), mix(p[1], top(1)), mix(p[2], top(2)), mix(p[3], 255)];
             }
@@ -341,15 +341,13 @@ mod tests {
             assert!(idle.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
         }
         let idle = icon_bgra(32, false, true);
-        let gold = idle
-            .chunks(4)
-            .filter(|p| p[2] > 160 && p[2] > p[1] && p[1] > p[0])
-            .count();
-        assert!(gold > 32 * 32 / 8, "gold art: {gold}");
+        let lit = |p: &&[u8]| p[0] > 160 && p[0] > p[2];
+        let cyan = idle.chunks(4).filter(lit).count();
+        assert!(cyan > 32 * 32 / 8, "a cyan ring: {cyan}");
         assert!(px(&idle, 32, 3, 16)[2] < 60, "the background is dark");
         let busy = icon_bgra(32, true, true);
-        assert_eq!(px(&busy, 32, 25, 6), [0xFF, 0xD3, 0x29, 255], "a cyan dot");
-        assert_ne!(px(&idle, 32, 25, 6), [0xFF, 0xD3, 0x29, 255], "no dot when idle");
+        assert_eq!(px(&busy, 32, 25, 6), [0x3C, 0xBE, 0xFF, 255], "a gold dot");
+        assert_ne!(px(&idle, 32, 25, 6), [0x3C, 0xBE, 0xFF, 255], "no dot when idle");
         let offline = icon_bgra(32, false, false);
         assert!(
             offline.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]),

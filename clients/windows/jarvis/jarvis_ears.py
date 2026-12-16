@@ -49,7 +49,7 @@ RATE = 16_000  # what Whisper takes
 BLOCK_S = 0.03  # 30 ms analysis blocks
 PREROLL_BLOCKS = 10  # 300 ms kept from before the speech started
 START_BLOCKS = 3  # 90 ms loud in a row starts a stretch
-END_BLOCKS = 25  # 750 ms quiet ends it
+END_BLOCKS = 37  # 1.1 s quiet ends it: people stop to think mid-sentence
 MIN_S, MAX_S = 0.4, 15.0
 FOLLOW_S = 8.0  # after "Jarvis" alone, the next speech in this time is the task
 
@@ -66,6 +66,11 @@ WAKE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 STOP = re.compile(r"^\W*(?:stop|stop it|cancel|halt|that'?s enough)\W*$", re.IGNORECASE)
+# A task that stops here is not finished ("open Notepad and type"): wait for the rest.
+UNFINISHED = re.compile(
+    r"\b(?:and|then|type|write|search for|look for|named|to|the|it says)$",
+    re.IGNORECASE,
+)
 # What Whisper writes for noise or silence; never a task.
 NOISE = re.compile(
     r"^\W*(?:\[[^\]]*\]|\([^)]*\)|thank you\W*|thanks for watching\W*|you|bye\W*|okay\W*|)\W*$", re.IGNORECASE
@@ -183,18 +188,18 @@ class Sign:
 
     # state: (text color, bar color, seconds it stays; None: until the next)
     LOOKS = {
-        "idle": ("#B9B4A6", "#B8860B", None),
-        "hearing": ("#FFFFFF", "#FFC62E", None),
-        "thinking": ("#FFFFFF", "#FFC62E", None),
-        "wake": ("#FFFFFF", "#29D3FF", FOLLOW_S),
+        "idle": ("#A9B6C6", "#1B86B4", None),
+        "hearing": ("#FFFFFF", "#29D3FF", None),
+        "thinking": ("#FFFFFF", "#29D3FF", None),
+        "wake": ("#FFFFFF", "#FFBE3C", FOLLOW_S),
         "sent": ("#FFFFFF", "#3DDC84", 5.0),
         "stopped": ("#FFFFFF", "#3DDC84", 3.0),
-        "missed": ("#B9B4A6", "#B8860B", 2.5),
+        "missed": ("#A9B6C6", "#1B86B4", 2.5),
         "error": ("#FFFFFF", "#FF5A4F", 7.0),
         "nomic": ("#FFFFFF", "#FF5A4F", None),
     }
     IDLE = 'Say "Jarvis"'
-    BACK = "#0E0F1A"
+    BACK = "#0A1020"
 
     def __init__(self, in_captures: bool = False):
         import tkinter as tk
@@ -336,20 +341,32 @@ class Jarvis:
         self.send = send
         self.sign = sign or NoSign()
         self.waiting_until = 0.0
+        self.begun = ""  # a task cut off in the middle, waiting for its end
+
+    def ask(self) -> None:
+        """Wait for the task, or for the rest of it, and say so."""
+        self.waiting_until = time.monotonic() + FOLLOW_S
+        self.prompt()
+
+    def prompt(self) -> None:
+        self.sign.show("wake", f"Go on: {self.begun}\u2026" if self.begun else "Yes? Tell me what to do")
 
     def rest(self) -> None:
         """The sign between stretches: still waiting for the task, or idle."""
         if time.monotonic() < self.waiting_until:
-            self.sign.show("wake", "Yes? Tell me what to do")
+            self.prompt()
         else:
             self.sign.idle()
 
     def decide(self, text: str, now: float) -> tuple[str, str] | None:
-        """("wake" | "stop" | "task", task text), or None: not for JARVIS."""
+        """("wake" | "more" | "stop" | "task", task text), or None: not for JARVIS."""
         m = WAKE.match(text)
+        waiting = now < self.waiting_until
+        if m or not waiting:
+            self.begun = ""  # the name starts over
         if m:
             cmd = m.group(1)
-        elif now < self.waiting_until and not NOISE.match(text):
+        elif waiting and not NOISE.match(text):
             cmd = text
         else:
             return None
@@ -359,7 +376,14 @@ class Jarvis:
             return ("wake", "")
         self.waiting_until = 0.0
         if STOP.match(cmd):
+            self.begun = ""
             return ("stop", "")
+        cmd = f"{self.begun} {cmd}".strip()
+        self.begun = ""
+        if UNFINISHED.search(cmd):
+            self.begun = cmd
+            self.waiting_until = now + FOLLOW_S
+            return ("more", cmd)
         return ("task", cmd)
 
     def hear(self, pcm16: np.ndarray, spoken_at: float | None = None) -> tuple[str, str] | None:
@@ -383,10 +407,9 @@ class Jarvis:
         log.info("heard: %s %s", kind, cmd)
         if not self.send:
             return what
-        if kind == "wake":
+        if kind in ("wake", "more"):
             # The wait starts when it is shown, not when the word was said.
-            self.waiting_until = time.monotonic() + FOLLOW_S
-            self.sign.show("wake", "Yes? Tell me what to do")
+            self.ask()
             beep("wake")
             return what
         try:

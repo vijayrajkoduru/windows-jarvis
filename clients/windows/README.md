@@ -239,8 +239,9 @@ stopped by hand before it finished; CI runs it).
 
 This fork shows itself as **JARVIS**: the Start menu entry, Apps and
 features, the tray tooltip and menu, and every window say JARVIS, with the
-gold icon `assets/jarvis.ico` (made from `assets/jarvis.png` by
-`assets/make_ico.py`). The tray draws it (`overlay_model::icon_bgra`, a cyan
+icon `assets/jarvis.ico`: a cyan ring around voice bars (drawn by
+`assets/draw_icon.py`, with a bolder one for 16 to 32 px, and packed by
+`assets/make_ico.py`). The tray draws it (`overlay_model::icon_bgra`, a gold
 dot while it works, grey while offline), `build.rs` puts it in both
 programs, and the installer uses it for the Start menu and Apps and features.
 Inside, the names stay Freefall's: the install folder, `%APPDATA%\Freefall`,

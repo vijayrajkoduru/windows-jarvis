@@ -985,17 +985,25 @@ class Session:
         return self.describe(t)
 
     async def fresh(self):
-        if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
-                raise ValueError("waiting for a fresh frame")
-            self.fresh_after = None
-            return
-        # A request that did not come from the app (the control channel) finds
-        # the last frame from whenever the app was last busy. The app sends one
-        # when it sees the task start; an app that does not is not waited for long.
+        """Before acting: a frame from after the last stop, and not an old one.
+
+        A request that did not come from the app (the control channel) finds
+        the last frame from whenever the app was last busy. The app sends one
+        when it sees work begin, so the label goes first."""
         newest = self.ring.newest()
-        if not self.local and newest is not None and self.clock.now() - newest.t > OLD_FRAME_S:
-            await self.ring.wait_for(lambda f: f.t > newest.t, 2)
+        if self.fresh_after is not None:
+            after, wait = self.fresh_after, 5
+        elif not self.local and newest is not None and self.clock.now() - newest.t > OLD_FRAME_S:
+            after, wait = newest.t, 2
+        else:
+            return
+        if newest is None or newest.t <= after:
+            await self.label("Thinking")
+            got = await self.ring.wait_for(lambda f: f.t > after, wait)
+            # An app that sends none is not waited for long, except after a stop.
+            if not got and self.fresh_after is not None:
+                raise ValueError("waiting for a fresh frame")
+        self.fresh_after = None
 
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
@@ -1340,8 +1348,8 @@ class Session:
             self.validate_mode(self.mode)
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
-            await self.fresh()
             try:
+                await self.fresh()
                 return await self.brain().raw(lines)
             finally:
                 await self.label("Listening")
