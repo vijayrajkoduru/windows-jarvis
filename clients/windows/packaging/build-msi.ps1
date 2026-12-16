@@ -97,14 +97,35 @@ $PsfThumbprints = @(
   "D168B1A7474EF0190D23B7CABEB4482986ED73F6",  # libcrypto-3.dll, libssl-3.dll
   "36168EE17C1A240517388540C903BB6717DD2563"   # libffi-8.dll
 )
-# Microsoft's signer for the runtime DLLs, as exact (thumbprint, name) pairs.
-# The file's own signature is "Microsoft Windows Software Compatibility
-# Publisher". Windows ships the same runtime DLLs, and on a Windows runner
-# Get-AuthenticodeSignature reported the system catalog's "Microsoft Windows"
-# signature for vcruntime140_1.dll instead. Either one is accepted.
+# Microsoft's signer for the runtime DLLs. The file's own signature is
+# "Microsoft Windows Software Compatibility Publisher", matched as an exact
+# (thumbprint, name) pair. Windows ships the same runtime DLLs, and where its
+# system catalogs hold them Get-AuthenticodeSignature reports the catalog's
+# "Microsoft Windows" signature instead: on a Windows runner under certificate
+# AD714D3C... (Microsoft Windows Production PCA 2011), on a Windows 11 PC in
+# December 2026 under 667BBA1E... (Production PCA 2026 RSA2048-SHA256).
+# Microsoft renews that certificate and its issuer, so the catalog signature
+# is matched by its exact name, the Windows System Component Verification
+# usage, and a chain to the pinned Microsoft Root Certificate Authority 2010.
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
-  "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+}
+$MsCatalogName = "Microsoft Windows"
+$MsCatalogRoot = "3B1EFD3A66EA28B16697394703A72CA340A05BD5"  # Microsoft Root Certificate Authority 2010
+$WindowsComponentEku = "1.3.6.1.4.1.311.10.3.6"
+function Test-WindowsCatalogSigner($Cert) {
+  if (-not $Cert) { return $false }
+  $Usages = @($Cert.Extensions | Where-Object { $_.Oid.Value -ceq "2.5.29.37" } |
+    ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })
+  if ($Usages -cnotcontains $WindowsComponentEku) { return $false }
+  # The signature itself was already found valid (timestamped, so it outlives
+  # the certificate); the chain only names its root, at any date.
+  $Chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+  $Chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+  $Chain.ChainPolicy.VerificationFlags = [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid
+  if (-not $Chain.Build($Cert)) { return $false }
+  $Root = $Chain.ChainElements[$Chain.ChainElements.Count - 1].Certificate
+  return $Root.Thumbprint.ToUpperInvariant() -ceq $MsCatalogRoot
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
@@ -118,7 +139,8 @@ foreach ($f in $PyBinaries) {
   $cn = if ($cert) { $cert.GetNameInfo($SimpleName, $false) } else { "" }
   $thumb = if ($cert) { $cert.Thumbprint.ToUpperInvariant() } else { "" }
   if ($MsFiles -ccontains $f.Name -and (Get-FullDir $f.DirectoryName) -eq $PyDirFull) {
-    $ok = $sig.Status -eq "Valid" -and $MsSigners.ContainsKey($thumb) -and $cn -ceq $MsSigners[$thumb]
+    $ok = $sig.Status -eq "Valid" -and (($MsSigners.ContainsKey($thumb) -and $cn -ceq $MsSigners[$thumb]) -or
+      ($sig.SignatureType -eq "Catalog" -and $cn -ceq $MsCatalogName -and (Test-WindowsCatalogSigner $cert)))
   } else {
     $ok = $sig.Status -eq "Valid" -and $cn -ceq $PsfName -and $PsfThumbprints -ccontains $thumb
   }

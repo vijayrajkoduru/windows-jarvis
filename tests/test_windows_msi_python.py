@@ -56,6 +56,13 @@ def test_every_python_org_binary_needs_its_exact_signer():
     assert '$MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")' in SCRIPT
     assert "$cn -ceq $PsfName -and $PsfThumbprints -ccontains $thumb" in SCRIPT
     assert "$MsSigners.ContainsKey($thumb) -and $cn -ceq $MsSigners[$thumb]" in SCRIPT
+    # The catalog signature: exact name, Windows component usage, pinned root.
+    assert '($sig.SignatureType -eq "Catalog" -and $cn -ceq $MsCatalogName -and (Test-WindowsCatalogSigner $cert))' in SCRIPT
+    assert '$MsCatalogName = "Microsoft Windows"' in SCRIPT
+    assert '$MsCatalogRoot = "3B1EFD3A66EA28B16697394703A72CA340A05BD5"' in SCRIPT
+    assert '$WindowsComponentEku = "1.3.6.1.4.1.311.10.3.6"' in SCRIPT
+    assert "$Usages -cnotcontains $WindowsComponentEku" in SCRIPT
+    assert "$Root.Thumbprint.ToUpperInvariant() -ceq $MsCatalogRoot" in SCRIPT
     assert (
         "-notmatch" not in SCRIPT
         and "-match " not in SCRIPT
@@ -64,13 +71,12 @@ def test_every_python_org_binary_needs_its_exact_signer():
     psf = re.search(r"\$PsfThumbprints = @\((.*?)\n\)", SCRIPT, re.S).group(1)
     ms = dict(re.findall(r'"([0-9A-F]+)" = "([^"]+)"', re.search(r"\$MsSigners = @\{(.*?)\n\}", SCRIPT, re.S).group(1)))
     thumbs = re.findall(r'"([0-9A-F]+)"', psf) + list(ms)
-    assert len(thumbs) == 5 and all(re.fullmatch(r"[0-9A-F]{40}", t) for t in thumbs)
-    # The runtime DLLs' own signature, and the Windows system catalog's that a
-    # Windows runner reported for vcruntime140_1.dll (public msi job, 49a36d7).
-    assert ms == {
-        "2650247AC56048BC7928663C02733D25898A1D6E": "Microsoft Windows Software Compatibility Publisher",
-        "AD714D3C4B2B794A95441375C954130E9109EF4C": "Microsoft Windows",
-    }
+    assert len(thumbs) == 4 and all(re.fullmatch(r"[0-9A-F]{40}", t) for t in thumbs)
+    # The runtime DLLs' own signature. The catalog's "Microsoft Windows"
+    # certificate is not pinned: a Windows runner (public msi job, 49a36d7) and
+    # a Windows 11 PC (December 2026) reported different ones, under different
+    # issuers, both chaining to the pinned root above.
+    assert ms == {"2650247AC56048BC7928663C02733D25898A1D6E": "Microsoft Windows Software Compatibility Publisher"}
     for ext in (".exe", ".dll", ".pyd"):
         assert f'"{ext}"' in SCRIPT
 

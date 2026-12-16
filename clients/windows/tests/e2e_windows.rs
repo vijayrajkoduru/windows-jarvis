@@ -22,7 +22,7 @@ use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
 use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
 use freefall_client_core::safety::{Decision, InputArbiter};
-use freefall_client_core::transport::WsTransport;
+use freefall_client_core::transport::{Incoming, MemTransport, Transport, WsTransport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, win};
 
@@ -365,6 +365,173 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     std::thread::sleep(Duration::from_millis(200));
     let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
     assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
+}
+
+/// The brain's side of an in-memory session: what the planner would send.
+struct MemBrain(MemTransport);
+
+impl MemBrain {
+    fn say(&mut self, kind: &str, data: serde_json::Value) {
+        let env = serde_json::json!({"type": kind, "id": "evt_b", "session": "s_1", "ts": 1.0, "data": data});
+        self.0.send_text(env.to_string()).unwrap();
+    }
+    /// The next text event from the client, skipping frames (their seq is kept).
+    fn next(&mut self, seq: &mut Option<u32>) -> Option<(String, serde_json::Value)> {
+        loop {
+            match self.0.recv(Duration::from_millis(100)).unwrap()? {
+                Incoming::Text(t) => {
+                    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    return Some((v["type"].as_str().unwrap().to_string(), v["data"].clone()));
+                }
+                Incoming::Binary(b) => *seq = Some(freefall_client_core::media::decode(&b).unwrap().2),
+                Incoming::Closed => panic!("the client closed the session"),
+            }
+        }
+    }
+}
+
+/// Drive mode, Private mode, with real input. The brain never lets a
+/// scripted model act outside dry-run (or background on one app), so the
+/// test plays the brain: after the user said yes (`drive_consent`, what the
+/// binary sets after asking) it sends the lines a planner would, clicking
+/// the Name field, typing and clicking the button by coordinates. Each one
+/// goes out as SendInput ("hid-events"), not UI Automation, onto the
+/// fixture's own window, and the fixture sees the press.
+#[test]
+fn private_drive_session_clicks_and_types_with_real_input() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
+    };
+    use windows::core::w;
+
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    // A window started from a background process may open behind the one in
+    // front, and drive clicks only land on the target's own pixels. Put it
+    // on top (z-order only: no focus is taken; the first click gives it that).
+    // SAFETY: looks up our own fixture's window and changes its z-order.
+    unsafe {
+        let hwnd: HWND = FindWindowW(w!("FreefallFixture"), None).expect("the fixture's window");
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+        .unwrap();
+    }
+
+    let mut b = win::backends(Some(target), false).unwrap();
+    let trees = Rc::new(RefCell::new(Vec::new()));
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    b.ax = Box::new(RecordingAx {
+        inner: b.ax,
+        trees: trees.clone(),
+        reads: reads.clone(),
+    });
+    b.capture = Box::new(RecordingCapture {
+        inner: b.capture,
+        frames: frames.clone(),
+    });
+
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = MemBrain(brain_end);
+    brain.say(
+        "session.created",
+        serde_json::json!({"session": "s_1", "brain": "freefall/0.2"}),
+    );
+    let mut c = Client::new(cfg, client_end, b);
+    c.start(Duration::from_secs(5)).unwrap();
+    let mut seq = None;
+    let (kind, create) = brain.next(&mut seq).expect("no session.create");
+    assert_eq!(kind, "session.create");
+    assert_eq!(create["mode"], serde_json::json!("drive"));
+    assert_eq!(create["drive_consent"], serde_json::json!(true));
+    assert!(c.capture_once().unwrap(), "first Private-mode frame: {:?}", c.log);
+    while brain.next(&mut seq).is_some() {}
+    let seq = seq.expect("the client sent no frame");
+
+    let (owner, w, h) = *frames.borrow().last().unwrap();
+    assert_eq!(owner, Some(target));
+    let tree = trees.borrow().last().unwrap().clone();
+    let (table, _) = privacy::element_table(&tree, target, [w, h]);
+    let field = table
+        .iter()
+        .find(|e| e.role == "field")
+        .unwrap_or_else(|| panic!("no field in {table:?}"));
+    let button = table
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Press me"))
+        .unwrap_or_else(|| panic!("no button in {table:?}"));
+    let centre = |e: &AxElement| (e.x + e.w / 2, e.y + e.h / 2);
+    let (fx_, fy) = centre(field);
+    let (bx, by) = centre(button);
+    let lines = [
+        format!("click {fx_} {fy}"),
+        "type \"hello from freefall\"".to_string(),
+        format!("click {bx} {by}"),
+    ];
+    let cmds: Vec<serde_json::Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| serde_json::json!({"cmd_id": format!("c{i}"), "line": l, "frame_seq": seq, "mode": "drive"}))
+        .collect();
+    brain.say("computer.commands", serde_json::json!({ "cmds": cmds }));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seq = None;
+    let results = loop {
+        assert!(Instant::now() < deadline, "no results: {:?}", c.log);
+        c.pump(Duration::from_millis(100)).unwrap();
+        if let Some((kind, data)) = brain.next(&mut seq)
+            && kind == "computer.command.results"
+        {
+            break data["results"].as_array().unwrap().clone();
+        }
+    };
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(
+        results.iter().all(|r| r["ok"] == serde_json::json!(true)),
+        "{results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .all(|r| r["observed"]["via"].as_str() == Some("hid-events")),
+        "{results:?}"
+    );
+    let pressed = fx
+        .out
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fixture saw no press");
+    assert_eq!(pressed, "pressed name=hello from freefall");
+    assert!(reads.borrow().iter().all(|r| *r == target));
+    assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
 }
 
 /// The real drive input backend, driven directly on the runner's desktop

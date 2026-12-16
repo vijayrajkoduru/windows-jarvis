@@ -187,7 +187,10 @@ fixture in Private mode, types into the field and presses the button through
 UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
-twice into a stop while ignoring the agent's own tagged Esc.
+twice into a stop while ignoring the agent's own tagged Esc. A Drive session
+in Private mode, with the user's yes, clicks the field, types and clicks the
+button with real input (SendInput, not UI Automation); the brain never lets a
+scripted model act in Drive, so that test plays the brain itself.
 
 `tests/voice_windows.rs` records from the real microphone for under a second
 and says one line aloud, so it runs only with `FREEFALL_WINDOWS_AUDIO=1`: the
@@ -212,14 +215,18 @@ Nothing is installed. It needs `FREEFALL_PYTHON`.
 ## What has run on real Windows
 
 On a Windows 11 desktop: every unit test; from `tests/e2e_windows.rs`, the
-full-screen capture and drive mode's held keys and refused off-target click;
-the system voice from `tests/voice_windows.rs`; `tests/forms_windows.rs`;
-`tests/update_windows.rs`; and the tray app with the real brain (setup, a
-task, quit). The MSI was built with WiX and its tables checked.
+background session through UI Automation, the Drive session with real
+clicks and typing, the full-screen capture, and drive mode's held keys and
+refused off-target click; the system voice from `tests/voice_windows.rs`;
+`tests/forms_windows.rs`; `tests/update_windows.rs`; and the tray app with
+the real brain (setup, a task, quit). The MSI was built with
+`packaging/build-msi.ps1`, passed `packaging/check-msi.ps1` (install, the
+checks, uninstall, the checks), and installed: the installed tray app ran
+setup, started its own brain from `C:\Program Files\Freefall\brain\python`,
+connected, and quit when Windows asked it to end the session.
 
-Not yet: the whole of `tests/e2e_windows.rs` in one run, and installing and
-removing the MSI (`packaging/check-msi.ps1` needs administrator rights on a
-clean machine; the `msi` CI job runs it).
+Not yet: the Esc-twice hooks test on that desktop (its runs there were
+stopped by hand before it finished; CI runs it).
 
 ## Packaging
 
@@ -267,8 +274,12 @@ launchers for a terminal: `freefall-brain.cmd` starts the brain on loopback,
   `vcruntime140_1.dll`, which are Microsoft's: their own signature ("Microsoft
   Windows Software Compatibility Publisher"), or the Windows system catalog's
   ("Microsoft Windows"), which Windows can report instead because it ships the
-  same DLLs. The SHA-256 pin on the archive fixes the files themselves. A
-  failed check lists every file that did not match.
+  same DLLs. Microsoft renews the catalog's certificate (a CI runner and a
+  Windows 11 PC reported two different ones), so that one is matched by its
+  exact name, the Windows System Component Verification usage and a chain to
+  the pinned Microsoft Root Certificate Authority 2010. The SHA-256 pin on the
+  archive fixes the files themselves. A failed check lists every file that did
+  not match.
 - **Hash-locked dependencies,** as the macOS DMG does: every dependency is an
   exact pin in `pyproject.toml` (with `pywin32`, mcp's Windows-only
   dependency, under a `sys_platform == 'win32'` marker), installed from
