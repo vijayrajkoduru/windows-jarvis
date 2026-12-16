@@ -147,6 +147,38 @@ def test_confirm_reason_names_what_the_command_does(monkeypatch):
     assert v.action == "confirm" and "deletes files" in v.reason, v
 
 
+# ---------------------------------------------------------------- speed
+
+# Fragments that start a rule's match and never finish it, repeated to the
+# 2,000-character type cap. The first version of these rules used nested
+# lazy scans: `rm -` repeated took about 30 s, which a page could use to
+# stall the gate. Linear rules take a few ms; the bound leaves room for slow
+# machines and still fails on anything quadratic.
+ADVERSARIAL = [
+    "rm -", "rm -r ", "rm ", "nc ", "nc -", "socat ", "base64 -d ", "base64 ", "xxd -r ", "| ", "curl ",
+    "curl x ", "curl -o", "curl -", "wget ", "scp ", "scp a", "id_rsa ", ".ssh/", "certutil -", "mshta ",
+    "bitsadmin ", "regsvr32 /i:", "rundll32 ", "wmic ", "msiexec /i ", "installutil ", "set-mppreference ",
+    "netsh firewall ", "reg add \\", "net user ", "net localgroup administrators ", "useradd -a ",
+    "usermod -", "schtasks ", "crontab ", "python -", "python -x ", "osascript -", "powershell -", "sh -",
+    "bash -x ", "cmd ", "iwr ", "find . -exec ", "chmod +", "chmod -", " -ep ", "a", "-", "/", "$(",
+]
+CAP = 2000
+
+
+@pytest.mark.parametrize("unit", ADVERSARIAL)
+def test_every_rule_stays_linear_at_the_type_cap(unit):
+    import time
+
+    text = (unit * (CAP // len(unit) + 1))[:CAP]
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        shell_rules.deny_reason(text, text.upper())
+        shell_rules.confirm_reason(text, text.upper())
+        best = min(best, time.perf_counter() - start)
+    assert best < 0.15, (unit, best)
+
+
 # ---------------------------------------------------------------- pastes
 
 
