@@ -308,16 +308,28 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
     return text, sum(sure) / len(sure) if sure else 0.0
 
 
-def named(piece: Callable[[float], np.ndarray], telugu) -> bool:
+class Call:
+    """Something sounded like the name. `sure`: it was read as the name as
+    well, so the sign shows it and the sound waits. `read`: the whole sentence
+    is being read. `over`: it is dealt with."""
+
+    def __init__(self, sure: bool = False):
+        self.sure, self.read, self.over = sure, False, False
+
+
+def named(piece: Callable[[float], np.ndarray], telugu, call: Call) -> bool:
     """Was it the name that was said? `piece(s)`: the sound around it, until
     `s` seconds after it. The quick recogniser reads it at once, and both read
-    it with the next word, which helps them over a song. One yes is enough."""
+    it with the next word, which helps them over a song. One yes is enough.
+    Once the whole sentence is read, that one decides: no more work here."""
     for after in (0.0, AFTER_S):
         pcm16 = piece(after)
+        if call.read:
+            return False
         if jarvis_telugu.after_name(jarvis_telugu.from_name(telugu.hear(pcm16))) is not None:
             return True
     try:
-        return bool(NAMED.search(transcribe(pcm16, timeout=6.0)[0]))
+        return not call.read and bool(NAMED.search(transcribe(pcm16, timeout=6.0)[0]))
     except Exception as exc:
         log.warning("speech server unreachable (%s)", type(exc).__name__)
         return False
@@ -606,15 +618,6 @@ class NoSign:
         pass
 
 
-class Call:
-    """Something sounded like the name. `sure`: it was read as the name as
-    well, so the sign shows it and the sound waits. `over`: the speech it was
-    in is dealt with."""
-
-    def __init__(self, sure: bool = False):
-        self.sure, self.over = sure, False
-
-
 class Jarvis:
     def __init__(self, send: bool = True, sign: Sign | NoSign | None = None, telugu=None, quiet=None):
         self.send = send
@@ -683,8 +686,9 @@ class Jarvis:
 
     def make_sure(self, call: Call, piece: Callable[[float], np.ndarray]) -> None:
         """The name it was: a song or a video waits for the request."""
-        if not named(piece, self.telugu):
-            log.info("it was not the name")
+        if not named(piece, self.telugu, call):
+            if not call.read:
+                log.info("it was not the name")
             return
         with self.calling:
             if call.over:
@@ -709,6 +713,8 @@ class Jarvis:
         """One stretch of speech; `called`: something in it sounded like the
         name. What was playing plays again as soon as JARVIS has the whole request."""
         self.resume = True
+        if called:
+            called.read = True
         what = self.hear(pcm16, began, called)
         self.settle(called)
         left = self.waiting_until - time.monotonic()

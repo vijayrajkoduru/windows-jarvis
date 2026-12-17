@@ -1391,7 +1391,7 @@ def speak(monkeypatch, *stretches, tasks=(), telugu=(), paused=True):
         monkeypatch.setattr(ears, "transcribe", lambda pcm, text=text: (text, 0.9))
         call = None
         if called:
-            monkeypatch.setattr(ears, "named", lambda piece, telugu, sure=called: sure is True)
+            monkeypatch.setattr(ears, "named", lambda piece, telugu, call, sure=called: sure is True)
             jarvis.perhaps(1, None)
             jarvis.name_at, call = 0, jarvis.call  # the listener is there
         jarvis.take(None, ears.time.monotonic(), call)
@@ -1442,13 +1442,19 @@ def test_the_name_is_read_before_anything_shows(monkeypatch):
         return whisper[0], 0.9
 
     monkeypatch.setattr(ears, "transcribe", read)
-    assert ears.named(looks.append, Telugu(jarvis)) and looks == [0.0]
-    assert ears.named(looks.append, Telugu(service, f"{service} {jarvis}")) and looks[1:] == [0.0, ears.AFTER_S]
-    assert not ears.named(looks.append, Telugu(service, service))
+    assert ears.named(looks.append, Telugu(jarvis), ears.Call()) and looks == [0.0]
+    assert ears.named(looks.append, Telugu(service, f"{service} {jarvis}"), ears.Call()) and looks[1:] == [
+        0.0,
+        ears.AFTER_S,
+    ]
+    assert not ears.named(looks.append, Telugu(service, service), ears.Call())
     whisper[0] = "Jarvis, open"
-    assert ears.named(looks.append, Telugu())
+    assert ears.named(looks.append, Telugu(), ears.Call())
     whisper.clear()
-    assert not ears.named(looks.append, Telugu()), "the speech server is gone"
+    assert not ears.named(looks.append, Telugu(), ears.Call()), "the speech server is gone"
+    read_whole, looks[:] = ears.Call(), []
+    read_whole.read = True
+    assert not ears.named(looks.append, Telugu(jarvis), read_whole), "the whole sentence decides"
 
 
 def test_the_sound_around_the_name_is_what_is_read():
@@ -1474,7 +1480,7 @@ def test_the_sound_around_the_name_is_what_is_read():
 
 def test_a_late_answer_about_the_name_shows_nothing(monkeypatch):
     jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
-    monkeypatch.setattr(ears, "named", lambda piece, telugu: True)
+    monkeypatch.setattr(ears, "named", lambda piece, telugu, call: True)
     call = ears.Call()
     assert not jarvis.settle(call)
     jarvis.make_sure(call, None)
