@@ -67,6 +67,12 @@ BLOCK_S = 0.03  # 30 ms analysis blocks
 PREROLL_BLOCKS = 10  # 300 ms kept from before the speech started
 START_BLOCKS = 3  # 90 ms loud in a row starts a stretch
 END_BLOCKS = 37  # 1.1 s quiet ends it: people stop to think mid-sentence
+EARLY_BLOCKS = 10  # 0.3 s quiet: what was said so far is read, so that the answer is there at the end
+READY_BLOCKS, OPEN_BLOCKS = 24, 54  # 0.7 s when it reads like a whole request, 1.6 s when its end is missing
+QUICK_S, LATER_BLOCKS = (
+    0.9,
+    16,
+)  # a speech server slower than this reads at 0.5 s: what goes on keeps it busy for nothing
 MIN_S, MAX_S = 0.4, 15.0
 NAME_S, AFTER_S = 1.6, 0.7  # so much before and after the name's end is read, to make sure that it was the name
 BEFORE_S = 1.2  # kept from before the name was heard: the name itself
@@ -218,6 +224,7 @@ class Cutter:
         self.loud_run = 0
         self.quiet_run = 0
         self.active = False
+        self.end = END_BLOCKS  # so many quiet blocks end the stretch
         self.level = -90.0  # dBFS of the last block
 
     def feed(self, x: np.ndarray) -> np.ndarray | None:
@@ -234,14 +241,14 @@ class Cutter:
                 self.floor = min(-30.0, 0.97 * self.floor + 0.03 * db)
             self.pre.append(x)
             if self.loud_run >= START_BLOCKS:
-                self.active, self.quiet_run, self.loud_run = True, 0, 0
+                self.active, self.quiet_run, self.loud_run, self.end = True, 0, 0, END_BLOCKS
                 self.buf = list(self.pre)
                 self.pre.clear()
             return None
         self.buf.append(x)
         self.quiet_run = 0 if loud else self.quiet_run + 1
         length = len(self.buf) * self.block_s
-        if self.quiet_run < END_BLOCKS and length < MAX_S:
+        if self.quiet_run < self.end and length < MAX_S:
             return None
         out = np.concatenate(self.buf)
         self.buf, self.active = [], False
@@ -253,6 +260,7 @@ class Cutter:
         """The name was just heard: the stretch begins right before it, however
         long a song or a video has been playing."""
         self.buf, self.active, self.quiet_run, self.loud_run = list(self.past), True, 0, 0
+        self.end = END_BLOCKS
         self.pre.clear()
 
 
@@ -308,6 +316,39 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
     return text, sum(sure) / len(sure) if sure else 0.0
 
 
+class Sentence:
+    """What was said. Each recogniser reads it once, whoever asks first."""
+
+    def __init__(self, pcm16: np.ndarray, recogniser):
+        self.pcm16, self.recogniser = pcm16, recogniser
+        self.one, self.two = threading.Lock(), threading.Lock()
+        self.heard: tuple[str, float] | None = None
+        self.heard_telugu: str | None = None
+        self.took = 0.0  # seconds
+
+    def english(self) -> tuple[str, float]:
+        with self.one:
+            if self.heard is None:
+                began = time.monotonic()
+                self.heard = transcribe(self.pcm16)
+                self.took = time.monotonic() - began
+            return self.heard
+
+    def telugu(self) -> str:
+        with self.two:
+            if self.heard_telugu is None:
+                self.heard_telugu = self.recogniser.hear(self.pcm16)
+            return self.heard_telugu
+
+
+class Ahead:
+    """A sentence that is read while the user may be finished with it.
+    `end`: so many quiet blocks end it, once its words are known."""
+
+    def __init__(self, sentence: Sentence):
+        self.sentence, self.end = sentence, 0
+
+
 class Call:
     """Something sounded like the name. `sure`: it was read as the name as
     well, so the sign shows it and the sound waits. `read`: the whole sentence
@@ -319,20 +360,23 @@ class Call:
 
 def named(piece: Callable[[float], np.ndarray], telugu, call: Call) -> bool:
     """Was it the name that was said? `piece(s)`: the sound around it, until
-    `s` seconds after it. The quick recogniser reads it at once, and both read
-    it with the next word, which helps them over a song. One yes is enough.
-    Once the whole sentence is read, that one decides: no more work here."""
+    `s` seconds after it. Both recognisers read it at once, and once more with
+    the next word, which helps them over a song. One yes is enough. Once the
+    whole sentence is read, that one decides: no more work here."""
     for after in (0.0, AFTER_S):
         pcm16 = piece(after)
         if call.read:
             return False
+        try:
+            if NAMED.search(transcribe(pcm16, timeout=6.0)[0]):
+                return True
+        except Exception as exc:
+            log.warning("speech server unreachable (%s)", type(exc).__name__)
+        if call.read:
+            return False
         if jarvis_telugu.after_name(jarvis_telugu.from_name(telugu.hear(pcm16))) is not None:
             return True
-    try:
-        return not call.read and bool(NAMED.search(transcribe(pcm16, timeout=6.0)[0]))
-    except Exception as exc:
-        log.warning("speech server unreachable (%s)", type(exc).__name__)
-        return False
+    return False
 
 
 def control(op: str, **args) -> dict:
@@ -438,13 +482,17 @@ def finished(reply: dict, go_on, timeout: float = 20.0) -> bool:
 
 
 def beep(kind: str) -> None:
-    try:
-        import winsound
+    """Beside the listener: a request does not wait for its own beep."""
 
-        freq, ms = {"wake": (880, 120), "sent": (1320, 90), "error": (330, 300)}[kind]
-        winsound.Beep(freq, ms)
-    except Exception:
-        pass
+    def sound() -> None:
+        try:
+            import winsound
+
+            winsound.Beep(*{"wake": (880, 120), "sent": (1320, 90), "error": (330, 300)}[kind])
+        except Exception:
+            pass
+
+    threading.Thread(target=sound, daemon=True).start()
 
 
 class Sign:
@@ -630,6 +678,7 @@ class Jarvis:
         self.telugu = telugu or jarvis_telugu.Recogniser()  # hears nothing until it is loaded
         self.sign = sign or NoSign()
         self.waiting_until = 0.0
+        self.read_s = 0.0  # how long the speech server took for the last sentence
         self.begun = ""  # a task cut off in the middle, waiting for its end
         self.request = 0  # counts stops and tasks: a later one ends open_and_type
         self.names = jarvis_links.Names(NAMES_FILE)
@@ -646,6 +695,7 @@ class Jarvis:
         self.in_telugu = False  # the last request was
         self.typing: tuple[int, str] | None = None  # the window that is dictated into, and the language
         self.typing_until = 0.0
+        self.selected_at = float("-inf")  # when "select all" was done here, for "delete them"
         self.ringing: object | None = None  # a reminder that is being told
         self.asked: tuple[str, str, float] | None = None  # a request, what the model asked back, until when
         self.spoke_until = 0.0  # JARVIS's own voice is not listened to
@@ -709,13 +759,15 @@ class Jarvis:
         """JARVIS itself is speaking."""
         return time.monotonic() < self.spoke_until
 
-    def take(self, pcm16: np.ndarray, began: float, called: Call | None = None) -> None:
+    def take(
+        self, pcm16: np.ndarray, began: float, called: Call | None = None, sentence: Sentence | None = None
+    ) -> None:
         """One stretch of speech; `called`: something in it sounded like the
         name. What was playing plays again as soon as JARVIS has the whole request."""
         self.resume = True
         if called:
             called.read = True
-        what = self.hear(pcm16, began, called)
+        what = self.hear(pcm16, began, called, sentence)
         self.settle(called)
         left = self.waiting_until - time.monotonic()
         if self.name_at:
@@ -755,18 +807,75 @@ class Jarvis:
             return ("more", cmd)
         return ("task", cmd)
 
-    def decide_telugu(self, pcm16: np.ndarray, text: str, sure: float, now: float, called: Call | None = None):
+    @staticmethod
+    def perhaps_telugu(text: str, sure: float, for_him: bool) -> bool:
+        """Is it worth a look in Telugu? `for_him`: the name was heard, or is
+        not needed. Other people's talk is not even written down in Telugu."""
+        m = WAKE.match(text)
+        if not (m or for_him or looped(text) or PERHAPS.match(text)):
+            return False
+        cmd = (m[1] if m else text).strip(" .,!?;:")
+        return not (sure >= SURE and ENGLISH.match(cmd)) or looped(text)
+
+    def read_ahead(self, pcm16: np.ndarray, called: bool, waiting: bool) -> Ahead:
+        """Read what was said so far, beside the listener, and say how long a
+        silence ends it: the user may be finished, or stopped to think."""
+        ahead = Ahead(Sentence(pcm16, self.telugu))
+
+        def read() -> None:
+            end = END_BLOCKS
+            try:
+                text, sure = ahead.sentence.english()
+                text = self.from_name(self.names.right(text), called)
+                heard = ahead.sentence.telugu() if self.perhaps_telugu(text, sure, called or waiting) else ""
+                end = self.silence(text, sure, heard, waiting)
+            except Exception as exc:
+                log.info("not read ahead (%s)", type(exc).__name__)
+            ahead.end = end
+
+        threading.Thread(target=read, daemon=True).start()
+        return ahead
+
+    def silence(self, text: str, sure: float, heard: str, waiting: bool) -> int:
+        """So many quiet blocks end a sentence with these words."""
+        m = WAKE.match(text)
+        if heard and not (sure >= SURE and m and ENGLISH.match(m[1])):
+            body = jarvis_telugu.without_name(jarvis_telugu.from_name(heard))
+            told = jarvis_telugu.after_name(jarvis_telugu.from_name(heard)) is not None
+            if jarvis_telugu.is_telugu(body) and (m or waiting or told):
+                if jarvis_telugu.goes_on(body):
+                    return OPEN_BLOCKS
+                return READY_BLOCKS if jarvis_telugu.command(body, self.names) else END_BLOCKS
+        if looped(text) or not (m or waiting):
+            return END_BLOCKS
+        cmd = (m[1] if m else text).strip().strip(" .,!?;:")
+        if not cmd:
+            return EARLY_BLOCKS  # only the name
+        if NOISE.match(cmd):
+            return END_BLOCKS
+        cmd = as_command(f"{self.begun} {cmd}".strip() if not m else cmd)
+        if UNFINISHED.search(cmd):
+            return OPEN_BLOCKS
+        if STOP.match(cmd):
+            return EARLY_BLOCKS
+        if cmd.lower() not in ("play", "skip", "start") and (asked := jarvis_controls.asked(cmd)):
+            return READY_BLOCKS if asked[0] in jarvis_controls.LONGER else EARLY_BLOCKS
+        return READY_BLOCKS if ENGLISH.match(cmd) else END_BLOCKS
+
+    @staticmethod
+    def from_name(text: str, called: bool) -> str:
+        """From the name on, when it was heard after the words of a song."""
+        return text[m.start() :] if called and (m := NAMED.search(text)) else text
+
+    def decide_telugu(self, sentence: Sentence, text: str, sure: float, now: float, called: Call | None = None):
         """The same for Telugu, with what the sign shows: (kind, task text,
         shown), or None: not Telugu. `text` is what Whisper made of it."""
         m = WAKE.match(text)
         waiting = now < self.waiting_until
-        # Other people's talk is not even written down in Telugu.
-        if not (m or waiting or called or looped(text) or PERHAPS.match(text)):
+        if not self.perhaps_telugu(text, sure, waiting or called is not None):
             return None
         cmd = (m[1] if m else text).strip(" .,!?;:")
-        if sure >= SURE and ENGLISH.match(cmd) and not looped(text):
-            return None
-        heard = self.telugu.hear(pcm16)
+        heard = sentence.telugu()
         if called:
             heard = jarvis_telugu.from_name(heard)
         rest = jarvis_telugu.after_name(heard)
@@ -796,12 +905,17 @@ class Jarvis:
         return ("task", jarvis_telugu.task(body, cmd, self.names), body)
 
     def hear(
-        self, pcm16: np.ndarray, spoken_at: float | None = None, called: Call | None = None
+        self,
+        pcm16: np.ndarray,
+        spoken_at: float | None = None,
+        called: Call | None = None,
+        sentence: Sentence | None = None,
     ) -> tuple[str, str] | None:
         """`spoken_at`: when the speech began (monotonic), so an answer begun
         inside the wait after "Jarvis" counts however long it took. `called`:
         something in it sounded like the name, perhaps after the words of a
-        song. Speech that is not for JARVIS changes nothing, not even the sign."""
+        song. `sentence`: it is being read already. Speech that is not for
+        JARVIS changes nothing, not even the sign."""
         if spoken_at is not None and spoken_at < self.spoke_until:
             self.settle(called)
             self.rest()
@@ -812,19 +926,19 @@ class Jarvis:
         if mine:
             self.sign.show("thinking", "Understanding\u2026")
         try:
-            text, sure = transcribe(pcm16)
+            sentence = sentence or Sentence(pcm16, self.telugu)
+            text, sure = sentence.english()
+            self.read_s = sentence.took
         except Exception as exc:
             log.warning("speech server unreachable (%s)", type(exc).__name__)
             if self.settle(called) or waits:
                 self.sign.show("error", "Speech recognition is not running")
             return None
-        text = self.names.right(text)
-        if called and (m := NAMED.search(text)):
-            text = text[m.start() :]
+        text = self.from_name(self.names.right(text), called is not None)
         for_him = WAKE.match(text) or called is not None and called.sure
         if self.typing and not for_him and now >= self.waiting_until:
-            return self.dictated(pcm16, text)
-        what = self.decide_telugu(pcm16, text, sure, now, called)
+            return self.dictated(sentence, text)
+        what = self.decide_telugu(sentence, text, sure, now, called)
         mine = self.settle(called) or waits
         said = what[2] if what else ""
         self.in_telugu = what is not None
@@ -1003,10 +1117,10 @@ class Jarvis:
         self.sign.show("stopped", why)
         beep("sent")
 
-    def dictated(self, pcm16: np.ndarray, text: str) -> tuple[str, str] | None:
+    def dictated(self, sentence: Sentence, text: str) -> tuple[str, str] | None:
         """A sentence said while JARVIS types. Only ever into the window it began in."""
         hwnd, language = self.typing
-        if NO_TYPING.match(text) or jarvis_telugu.command(heard := self.telugu.hear(pcm16)) == "stop typing":
+        if NO_TYPING.match(text) or jarvis_telugu.command(heard := sentence.telugu()) == "stop typing":
             self.end_typing()
             return ("typed", "")
         if time.monotonic() > self.typing_until:
@@ -1050,6 +1164,8 @@ class Jarvis:
         action, amount = jarvis_controls.asked(cmd) or ("", 0)
         if not action:
             return False
+        if action == "delete" and "selected" not in cmd and time.monotonic() - self.selected_at > FOLLOW_S * 6:
+            return False  # what "it" is has to be looked at
         desktop = jarvis_windows.Desktop()
         if action in ("pause", "play") and self.quiet.paused:
             self.resume = action == "play"  # it waits already
@@ -1063,6 +1179,11 @@ class Jarvis:
             self.sign.show("sent", f"On it: {cmd}")
             args = (action, amount, hwnds, cmd, self.request)
             threading.Thread(target=self.video, args=args, daemon=True).start()
+            return True
+        if action == "empty_bin":  # a full one takes a while
+            self.sign.show("sent", f"On it: {cmd}")
+            beep("sent")
+            threading.Thread(target=lambda: self.sign.show("sent", jarvis_controls.empty_bin()), daemon=True).start()
             return True
         done = f"Done: {cmd}"
         if action in ("time", "date", "battery", "screens"):
@@ -1081,6 +1202,11 @@ class Jarvis:
         elif action == "screenshot":
             jarvis_controls.key(0x5B, 0x2C)  # Windows + Print Screen
             done = "Saved in Pictures, Screenshots"
+        elif action == "open_bin":
+            jarvis_controls.open_bin()
+        elif action in jarvis_controls.EDIT:
+            jarvis_controls.key(*jarvis_controls.EDIT[action])
+            self.selected_at = time.monotonic() if action == "select_all" else float("-inf")
         elif action == "lock":
             ctypes.windll.user32.LockWorkStation()
         elif action == "swap" and not desktop.swap():
@@ -1505,6 +1631,12 @@ def follow(jarvis: Jarvis, cutter: Cutter, blocks: queue.Queue, rate: int, spots
     speech is dropped here, as sound, before anything reads its words."""
     began, block, first = 0.0, 0, 0
     called: Call | None = None  # something in this stretch sounded like the name
+    ahead: Ahead | None = None  # this stretch, read while the user may be finished
+
+    def sounded() -> float:
+        """How much something in this stretch sounded like the name, at most."""
+        return max((sure for at, sure in list(jarvis.near) if at >= first), default=0.0)
+
     while True:
         was = cutter.active
         stretch = cutter.feed(blocks.get(timeout=5))
@@ -1518,7 +1650,7 @@ def follow(jarvis: Jarvis, cutter: Cutter, blocks: queue.Queue, rate: int, spots
                     old.over = True
             if not again:
                 cutter.restart()
-                called, stretch = call, None
+                called, stretch, ahead = call, None, None
                 began = time.monotonic() - blocks.qsize() * BLOCK_S
                 continue
         waits = jarvis.typing is not None or (began if was else time.monotonic()) < jarvis.waiting_until
@@ -1528,17 +1660,31 @@ def follow(jarvis: Jarvis, cutter: Cutter, blocks: queue.Queue, rate: int, spots
                 jarvis.quiet.hold(WAITS_S)
             if waits:
                 jarvis.sign.show("hearing", "Listening\u2026")
+        if cutter.active and ahead and not cutter.quiet_run:  # it went on
+            ahead, cutter.end = None, END_BLOCKS
+        elif cutter.active and ahead and ahead.end:
+            cutter.end = ahead.end
+        elif (
+            cutter.active
+            and not ahead
+            and not jarvis.typing
+            and cutter.quiet_run == (EARLY_BLOCKS if jarvis.read_s < QUICK_S else LATER_BLOCKS)
+        ):
+            if called or waits or sounded() >= NEARLY:
+                so_far = without_quiet_end(to_16k(np.concatenate(cutter.buf), rate))
+                ahead = jarvis.read_ahead(so_far, called is not None, waits)
         if stretch is not None:
             mine, called = called, None
-            near = max((sure for at, sure in list(jarvis.near) if at >= first), default=0.0)
+            read, ahead = ahead and ahead.sentence, None
+            near = sounded()
             if not spots or mine or waits or near >= NEARLY and not jarvis.name_at:
-                jarvis.take(without_quiet_end(to_16k(stretch, rate)), began, mine)
+                jarvis.take(without_quiet_end(to_16k(stretch, rate)), began, mine, read)
             elif near:
                 log.info("not the name (%.2f)", near)
         elif was and not cutter.active:  # too short to be speech
             if called or waits:
                 jarvis.rest()
-            called = None
+            called = ahead = None
 
 
 def listen(jarvis: Jarvis, spotter=None) -> None:

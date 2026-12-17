@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import re
 import time
 from datetime import datetime
@@ -25,6 +26,9 @@ _MEDIA = r"(?:videos?|songs?|music|movie)"
 _VOLUME = r"(?:volume|sound)"
 _SCREENS = r"(?:screens?|streets?|monitors?|displays?)"  # "streets": as Whisper hears it
 _HERE = r"(?:\s+(?:in|on|of)\s+(?:the\s+|my\s+)?(?:laptop|computer|pc|system|video))?"
+_BIN = r"(?:recycl\w+|trash)(?:\s+(?:bin|been|pin|bean|can))?"
+_THINGS = r"(?:files?|folders?|items?|things?|text|pictures?|photos?|videos?)"
+_THESE = r"(?:it|this|that|these|those|them|(?:the\s+)?selected(?:\s+(?:files?|folders?|items?|text|ones?))?|(?:this|that|these|those)\s+(?:files?|folders?|items?|text))"
 _YOUTUBE = r"you\s?tube(?:\s+(?:channel|page|site|videos?|song))*"
 # What is asked for, whole sentences only: anything longer is for the model.
 _ASKED = [
@@ -53,10 +57,26 @@ _ASKED = [
         ("desktop", r"(?:show|go\s+to|open)\s+(?:me\s+)?(?:the\s+|my\s+)?desktop|minimi[sz]e\s+(?:all|everything)(?:\s+(?:the\s+)?windows)?"),
         ("screenshot", r"(?:take|make)\s+(?:a\s+|the\s+)?(?:screen\s?shot|picture\s+of\s+(?:the|my)\s+screen)|screen\s?shot"),
         ("lock", r"lock\s+(?:the\s+|my\s+)?(?:computer|pc|laptop|screen|system)"),
+        ("open_bin", rf"(?:open|show(?:\s+me)?|go\s+to)\s+{_THE}{_BIN}"),
+        ("empty_bin", rf"(?:empty|clear|clean(?:\s+up)?)\s+{_THE}{_BIN}|(?:delete|clear|remove|erase)\s+(?:all|everything)(?:\s+(?:of\s+)?(?:the\s+)?{_THINGS}(?:(?:\s+and|,)\s+(?:the\s+)?{_THINGS})?)?\s+(?:in|from|inside)\s+{_THE}{_BIN}"),
+        ("select_all", rf"select\s+(?:all|everything)(?:\s+(?:of\s+)?(?:the\s+)?{_THINGS}(?:(?:\s+and|,)\s+(?:the\s+)?{_THINGS})?)?(?:\s+(?:in|here)(?:\s+{_THE}(?:{_BIN}|folder|window|page))?)?"),
+        ("copy", rf"copy(?:\s+{_THESE})?"),
+        ("cut", rf"cut(?:\s+{_THESE})?"),
+        ("paste", rf"paste(?:\s+(?:{_THESE}|here|it\s+here))?"),
+        ("save", rf"save(?:\s+(?:{_THESE}|(?:the\s+|this\s+)?(?:file|document|project)))?"),
+        ("undo", r"undo(?:\s+(?:it|that|this))?"),
+        ("redo", r"redo(?:\s+(?:it|that|this))?"),
+        ("delete", rf"delete\s+{_THESE}"),
         ("swap", r"(?:swap|switch|exchange|change)\s+(?:the\s+|my\s+|both\s+|two\s+)*(?:screens|windows|sides)"),
         ("help", r"(?:what\s+can\s+you\s+do|what\s+can\s+i\s+say|help(?:\s+me)?)"),
     )
 ]  # fmt: skip
+# The window in front gets these keys: Ctrl and a letter, or Delete.
+EDIT = {
+    "select_all": (0x11, 0x41), "copy": (0x11, 0x43), "cut": (0x11, 0x58), "paste": (0x11, 0x56), "save": (0x11, 0x53),
+    "undo": (0x11, 0x5A), "redo": (0x11, 0x59), "delete": (0x2E,),
+}  # fmt: skip
+LONGER = (*EDIT, "empty_bin")  # "select all ... files and folders": more words may follow
 VIDEO = ("skip", "pause", "play", "next", "ahead", "behind", "words_on", "words_off", "again", "speed", "close_tab")
 # The page's own keys for what has no button, once it is in front.
 KEYS = {"ahead": "press l", "behind": "press j", "again": "press 0", "close_tab": "press ctrl+w"}
@@ -166,6 +186,25 @@ def key(*codes: int, times: int = 1) -> None:
             ctypes.windll.user32.keybd_event(code, 0, 1, None)
         for code in reversed(codes):
             ctypes.windll.user32.keybd_event(code, 0, 1 | 2, None)
+
+
+def open_bin() -> None:
+    os.startfile("shell:RecycleBinFolder")
+
+
+class _Bin(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("bytes", ctypes.c_int64), ("items", ctypes.c_int64)]
+
+
+def empty_bin() -> str:
+    """Empty the recycle bin of every drive; what to tell the user."""
+    shell, there = ctypes.windll.shell32, _Bin(ctypes.sizeof(_Bin))
+    if shell.SHQueryRecycleBinW(None, ctypes.byref(there)) == 0 and not there.items:
+        return "The recycle bin is empty already"
+    failed = shell.SHEmptyRecycleBinW(None, None, 0x1 | 0x2)  # no question, no progress window
+    if failed:
+        return "I could not empty the recycle bin"
+    return f"The recycle bin is empty now: {there.items} item{'s' if there.items != 1 else ''} deleted"
 
 
 def volume(action: str, amount: int = 0) -> None:

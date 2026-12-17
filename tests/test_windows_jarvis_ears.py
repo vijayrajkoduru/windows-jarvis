@@ -43,7 +43,7 @@ class FakeSign(ears.NoSign):
 class Now:
     """A thread that runs at once."""
 
-    def __init__(self, target, args, daemon):
+    def __init__(self, target, args=(), daemon=None):
         self.start = lambda: target(*args)
 
 
@@ -1081,6 +1081,28 @@ controls = ears.jarvis_controls
         ("take a screenshot", ("screenshot", 0)),
         ("lock the computer", ("lock", 0)),
         ("swap the screens", ("swap", 0)),
+        ("open recycle bin", ("open_bin", 0)),
+        ("open the recycling been", ("open_bin", 0)),
+        ("empty the recycle bin", ("empty_bin", 0)),
+        ("delete all files in the recycle bin", ("empty_bin", 0)),
+        ("delete all the files and folders from the recycle bin", ("empty_bin", 0)),
+        ("delete all files", None),  # which ones?
+        ("delete all files in Downloads", None),
+        ("delete the file in the recycle bin", None),
+        ("restore everything from the recycle bin", None),
+        ("select all", ("select_all", 0)),
+        ("select all files and folders", ("select_all", 0)),
+        ("select all the files in the recycle bin", ("select_all", 0)),
+        ("select all the red ones", None),
+        ("copy this", ("copy", 0)),
+        ("copy the first line", None),
+        ("paste it here", ("paste", 0)),
+        ("save the file", ("save", 0)),
+        ("save it as my story", None),
+        ("undo that", ("undo", 0)),
+        ("delete them", ("delete", 0)),
+        ("delete the selected files", ("delete", 0)),
+        ("delete the last line", None),
         ("go back", None),  # the browser's page back
         ("go forward", None),
         ("close the browser", None),
@@ -1517,13 +1539,24 @@ def blocks_of(*parts):
     return q
 
 
-def followed(monkeypatch, blocks, name_at=0, spots=True, near=0.0, waiting=False):
+def followed(monkeypatch, blocks, name_at=0, spots=True, near=0.0, waiting=False, ends=0, read_s=0.0):
     """The (seconds, name heard?) of each stretch handed on; `near`: how much
-    something in it sounded like the name."""
+    something in it sounded like the name; `ends`: the quiet blocks that end
+    it once it is read."""
     jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
+    jarvis.read_s = read_s
+    followed.read = []
+
+    def read_ahead(pcm, called, waits):
+        followed.read.append(round(len(pcm) / 16000, 1))
+        ahead = ears.Ahead(ears.Sentence(pcm, None))
+        ahead.end = ends
+        return ahead
+
+    monkeypatch.setattr(jarvis, "read_ahead", read_ahead)
     taken = []
     monkeypatch.setattr(
-        jarvis, "take", lambda pcm, began, called: taken.append((round(len(pcm) / 16000, 1), bool(called)))
+        jarvis, "take", lambda pcm, began, called, read=None: taken.append((round(len(pcm) / 16000, 1), bool(called)))
     )
     jarvis.name_at, jarvis.call = round(name_at / ears.BLOCK_S), ears.Call(sure=True)
     jarvis.near.append((round(2 / ears.BLOCK_S), near))
@@ -1555,6 +1588,84 @@ def test_only_what_sounds_like_the_name_is_read(monkeypatch, near, waiting, read
     taken = followed(monkeypatch, blocks_of((1, 5), (2, 3000), (2, 5)), near=near, waiting=waiting)
     assert taken == [(pytest.approx(2.6, abs=0.2), False)] * read
     assert followed.sign == ([("hearing", "Listening\u2026")] if waiting else []), "the sign stays as it is"
+
+
+def test_a_sentence_ends_as_soon_as_its_words_say_so(monkeypatch):
+    said = ((1, 5), (2, 3000), (0.4, 5), (1, 3000), (3, 5))  # a short stop in the middle
+    long = followed(monkeypatch, blocks_of(*said), waiting=True)
+    assert long == [(pytest.approx(4.0, abs=0.2), False)], "it is one sentence"
+    assert followed.read == [pytest.approx(2.6, abs=0.2), pytest.approx(4.0, abs=0.2)], "read at each stop"
+    assert followed(monkeypatch, blocks_of(*said), waiting=True, ends=ears.READY_BLOCKS) == long
+    cut = followed(monkeypatch, blocks_of(*said), waiting=True, ends=ears.EARLY_BLOCKS)
+    assert [t for t, _ in cut] == [pytest.approx(2.6, abs=0.2), pytest.approx(1.4, abs=0.2)]
+    stopped = ((1, 5), (2, 3000), (1.4, 5), (1, 3000), (3, 5))  # "open Notepad and" ... "type hello"
+    assert len(followed(monkeypatch, blocks_of(*stopped), waiting=True)) == 2
+    assert len(followed(monkeypatch, blocks_of(*stopped), waiting=True, ends=ears.OPEN_BLOCKS)) == 1
+
+
+def test_a_slow_speech_server_reads_a_little_later(monkeypatch):
+    said = blocks_of((1, 5), (2, 3000), (0.4, 5), (1, 3000), (3, 5))
+    taken = followed(monkeypatch, said, waiting=True, read_s=2.0)
+    assert taken == [(pytest.approx(4.0, abs=0.2), False)]
+    assert followed.read == [pytest.approx(4.0, abs=0.2)], "not at the short stop, and once at the end"
+
+
+def test_other_talk_is_not_read_ahead(monkeypatch):
+    followed(monkeypatch, blocks_of((1, 5), (2, 3000), (2, 5)))
+    assert followed.read == []
+
+
+@pytest.mark.parametrize(
+    ("text", "waiting", "end"),
+    [
+        ("Jarvis.", False, ears.EARLY_BLOCKS),
+        ("Jarvis, volume up.", False, ears.EARLY_BLOCKS),
+        ("Skip the ad.", True, ears.EARLY_BLOCKS),
+        ("Jarvis, select all", False, ears.READY_BLOCKS),
+        ("Jarvis, stop.", False, ears.EARLY_BLOCKS),
+        ("Jarvis, play", False, ears.READY_BLOCKS),
+        ("Jarvis, open YouTube.", False, ears.READY_BLOCKS),
+        ("Jarvis, open Notepad and", False, ears.OPEN_BLOCKS),
+        ("Jarvis, open.", False, ears.OPEN_BLOCKS),
+        ("Jarvis, the weather is", False, ears.END_BLOCKS),
+        ("the weather is good", False, ears.END_BLOCKS),
+    ],
+)
+def test_how_long_a_silence_ends_the_sentence(text, waiting, end):
+    assert ears.Jarvis(telugu=Telugu()).silence(text, 0.9, "", waiting) == end
+
+
+def test_how_long_a_silence_ends_a_telugu_sentence():
+    jarvis, name = ears.Jarvis(telugu=Telugu()), "\u0c1c\u0c3e\u0c30\u0c4d\u0c35\u0c3f\u0c38\u0c4d "
+    browser, close = (
+        "\u0c2c\u0c4d\u0c30\u0c4c\u0c1c\u0c30\u0c4d ",
+        "\u0c15\u0c4d\u0c32\u0c4b\u0c1c\u0c4d \u0c1a\u0c47\u0c2f\u0c3f",
+    )
+    then = "\u0c13\u0c2a\u0c46\u0c28\u0c4d \u0c1a\u0c47\u0c38\u0c3f"
+    assert jarvis.silence("Jarvis browser closed jay", 0.4, name + browser + close, False) == ears.READY_BLOCKS
+    assert jarvis.silence("Jarvis browser open Jesse", 0.4, name + browser + then, False) == ears.OPEN_BLOCKS
+
+
+def test_a_sentence_is_read_once(monkeypatch):
+    read = []
+    monkeypatch.setattr(ears, "transcribe", lambda pcm: read.append("english") or ("Jarvis, open Notepad.", 0.9))
+    monkeypatch.setattr(ears, "control", lambda op, **args: read.append(args.get("text")) or {"value": "ok"})
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu())
+    ahead = jarvis.read_ahead(None, True, False)
+    assert ahead.end == ears.READY_BLOCKS
+    assert jarvis.hear(None, sentence=ahead.sentence) == ("task", "open Notepad")
+    assert read == ["english", "open Notepad"]
+
+
+def test_reading_ahead_gives_way_when_the_speech_server_is_gone(monkeypatch):
+    def gone(pcm):
+        raise OSError
+
+    monkeypatch.setattr(ears, "transcribe", gone)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    assert ears.Jarvis(telugu=Telugu()).read_ahead(None, True, False).end == ears.END_BLOCKS
 
 
 def test_the_microphone_is_made_even_without_jumps():
@@ -1872,6 +1983,23 @@ def test_an_ai_account_without_credits_is_said_plainly(monkeypatch):
 def test_more_that_is_done_without_a_model(said, action):
     found = controls.asked(said)
     assert (found and (found[0], found[1] if action and action[1] else 0)) == action
+
+
+def test_the_keys_of_editing_and_the_recycle_bin(monkeypatch):
+    keys, bins = [], []
+    monkeypatch.setattr(controls, "key", lambda *codes, times=1: keys.append(codes))
+    monkeypatch.setattr(controls, "open_bin", lambda: bins.append("open"))
+    monkeypatch.setattr(controls, "empty_bin", lambda: bins.append("empty") or "It is empty")
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    jarvis = ears.Jarvis(telugu=Telugu())
+    assert not jarvis.at_once("delete them"), "nothing was selected: the model has to look"
+    assert jarvis.at_once("select all files") and jarvis.at_once("delete them")
+    assert not jarvis.at_once("delete them"), "those are gone"
+    assert jarvis.at_once("delete the selected files") and jarvis.at_once("copy this")
+    assert keys == [(0x11, 0x41), (0x2E,), (0x2E,), (0x11, 0x43)]
+    assert jarvis.at_once("open the recycle bin") and jarvis.at_once("empty the recycle bin")
+    assert bins == ["open", "empty"]
 
 
 def test_the_speed_of_a_video_is_set_from_the_slowest(monkeypatch):
