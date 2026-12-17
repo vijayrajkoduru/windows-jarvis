@@ -101,9 +101,10 @@ def test_the_name_alone_waits_for_the_task(monkeypatch, wake):
     assert (states, sent) == (["wake", "wake", "sent"], [("run_task", "Open Chrome")])
 
 
-def test_other_speech_is_dropped_and_the_sign_says_how_to_start(monkeypatch):
-    states, sent, _ = hear(monkeypatch, "Please pass the water.", "Thank you.", "[BLANK_AUDIO]")
-    assert (states, sent) == (["missed", "idle", "idle"], [])
+def test_speech_without_the_name_changes_nothing_not_even_the_sign(monkeypatch):
+    talk = ["Please pass the water.", "Thank you.", "[BLANK_AUDIO]", "open Notepad", "I told Jarvis to open Notepad"]
+    assert hear(monkeypatch, *talk) == ([], [], [])
+    assert hear(monkeypatch, "open Notepad. " * 12) == ([], [], [])
 
 
 def test_noise_after_the_name_keeps_waiting(monkeypatch):
@@ -172,7 +173,7 @@ def test_a_task_cut_off_in_the_middle_waits_for_its_end(monkeypatch):
         ["wake", "sent"],
         [("run_task", "open Notepad"), ("run_task", 'type "hello Vijay Kumar"')],
     )
-    assert seen[1][1] == "Go on: open Notepad and type\u2026"
+    assert seen[0][1] == "Go on: open Notepad and type\u2026"
     # The name starts over; a stop drops what was begun.
     assert hear(monkeypatch, "Jarvis, search for", "Jarvis, open Chrome")[1] == [("run_task", "open Chrome")]
     assert hear(monkeypatch, "Jarvis, search for", "stop")[1] == [("stop", None)]
@@ -334,7 +335,7 @@ def test_a_window_command_runs_here_and_a_closed_window_goes_to_the_model(monkey
     monkeypatch.setattr(FakeDesktop, "placed", [])
     assert hear(monkeypatch, "Jarvis, keep File Explorer on the right side.")[:2] == (["sent"], [])
     states, sent, seen = hear(monkeypatch, "Jarvis, keep this home", "on the left side")
-    assert (states, sent) == (["wake", "sent"], []) and seen[1][1] == "Go on: keep this home\u2026"
+    assert (states, sent) == (["wake", "sent"], []) and seen[0][1] == "Go on: keep this home\u2026"
     assert FakeDesktop.placed == [(2, "right"), (1, "left")]
     assert hear(monkeypatch, "Jarvis, keep Paint on the left")[1] == [("run_task", "keep Paint on the left")]
     monkeypatch.setattr(FakeDesktop, "moves", False)
@@ -582,7 +583,7 @@ def screens(monkeypatch):
 def test_everything_opens_on_the_chosen_screen(monkeypatch, screens):
     says = ["Jarvis, use the second screen", "Jarvis, open Notepad", "Jarvis, open Notepad", "Jarvis, open YouTube"]
     _, sent, seen = hear(monkeypatch, *says, reply=DONE)
-    assert seen[1] == ("sent", "OK: I open things on the second screen")
+    assert seen[0] == ("sent", "OK: I open things on the second screen")
     assert [text for _, text in sent] == ["open Notepad", "open Notepad", "open YouTube"]
     assert screens.moved == [("Notepad", "second", None), ("YouTube", "second", None)], "one that is there stays"
     screens.moved.clear()
@@ -1195,15 +1196,15 @@ def test_skip_the_ad_needs_no_model_and_a_page_without_one_says_so(monkeypatch, 
     assert hear(monkeypatch, "Jarvis, skip the ad")[1] == [("run_task", "skip the ad")], "no YouTube page"
 
 
-def test_the_answer_to_a_question_needs_no_name(monkeypatch):
+def test_the_answer_to_a_question_needs_the_name_too(monkeypatch):
     question = "Which window should I put on the second screen?"
     reply = {"value": {"task_id": 1, "state": "done", "notes": [question]}}
-    says = ["Jarvis, tidy my windows", "which window should I put on the", "DaVinci", "other talk"]
-    _, sent, seen = hear(monkeypatch, *says, reply=reply)
-    asked = f'(You asked: "{question}" The user answers: "DaVinci")'
-    tasks = [text for op, text in sent if op == "run_task"]
-    assert tasks[:2] == ["tidy my windows", f"tidy my windows\n{asked}"], "its own voice is not the answer"
+    answer = f'tidy my windows\n(You asked: "{question}" The user answers: "DaVinci")'
+    _, sent, seen = hear(monkeypatch, "Jarvis, tidy my windows", "other talk", "Jarvis, DaVinci", reply=reply)
+    assert [text for op, text in sent if op == "run_task"] == ["tidy my windows", answer]
     assert ("wake", question) in seen
+    _, sent, _ = hear(monkeypatch, "Jarvis, tidy my windows", "Jarvis, open Notepad", "Jarvis, DaVinci", reply=reply)
+    assert [text for op, text in sent if op == "run_task"][1] == "open Notepad", "a new request is no answer"
 
 
 def test_do_it_again(monkeypatch):
@@ -1442,16 +1443,20 @@ def blocks_of(*parts):
     return q
 
 
-def followed(monkeypatch, blocks, name_at=0, spots=True):
-    """The (seconds, name heard?) of each stretch handed on."""
+def followed(monkeypatch, blocks, name_at=0, spots=True, near=0.0, waiting=False):
+    """The (seconds, name heard?) of each stretch handed on; `near`: how much
+    something in it sounded like the name."""
     jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
     taken = []
     monkeypatch.setattr(jarvis, "take", lambda pcm, began, called: taken.append((round(len(pcm) / 16000, 1), called)))
     jarvis.name_at = round(name_at / ears.BLOCK_S)
+    jarvis.near.append((round(2 / ears.BLOCK_S), near))
+    jarvis.waiting_until = float("inf") if waiting else 0.0
     get = blocks.get
     monkeypatch.setattr(blocks, "get", lambda timeout: get(block=False))
     with pytest.raises(ears.queue.Empty):
         ears.follow(jarvis, ears.Cutter(), blocks, 16000, spots)
+    followed.sign = jarvis.sign.seen
     return taken
 
 
@@ -1467,8 +1472,13 @@ def test_a_song_alone_is_not_made_out(monkeypatch):
     assert 15.0 in [t for t, _ in followed(monkeypatch, blocks_of(*song), spots=False)]
 
 
-def test_a_sentence_without_the_early_name_is_still_heard(monkeypatch):
-    assert followed(monkeypatch, blocks_of((1, 5), (2, 3000), (2, 5))) == [(pytest.approx(2.6, abs=0.2), False)]
+@pytest.mark.parametrize(
+    ("near", "waiting", "read"), [(0.0, False, 0), (0.09, False, 0), (0.1, False, 1), (0.0, True, 1)]
+)
+def test_only_what_sounds_like_the_name_is_read(monkeypatch, near, waiting, read):
+    taken = followed(monkeypatch, blocks_of((1, 5), (2, 3000), (2, 5)), near=near, waiting=waiting)
+    assert taken == [(pytest.approx(2.6, abs=0.2), False)] * read
+    assert followed.sign == ([("hearing", "Listening\u2026")] if waiting else []), "the sign stays as it is"
 
 
 def test_the_microphone_is_made_even_without_jumps():
@@ -1729,7 +1739,7 @@ def test_what_is_dictated_is_typed(monkeypatch, desk):
     says = ["Jarvis, type what I say", 'He said "hello".', "new line", "[noise]", "delete that", "Stop typing.", "More"]
     states, sent, _ = hear(monkeypatch, *says)
     assert [text for _, text in sent] == ["type \"He said 'hello'. \"", "press enter", "press ctrl+z"]
-    assert states[-2:] == ["stopped", "missed"], "afterwards it needs its name again"
+    assert states[-1] == "stopped", "afterwards it needs its name again"
 
 
 def test_dictation_in_telugu(monkeypatch, desk):

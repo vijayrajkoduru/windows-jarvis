@@ -167,7 +167,11 @@ in the menu bar. It has no console window.
   "what is on my screens" (answered aloud with Windows' own voice); "close all
   browsers", "show desktop", "take a screenshot", "lock the computer"; and "do
   it again". Everyday ones work in Telugu too. When JARVIS asks something back,
-  the answer needs no "Jarvis" for 12 seconds.
+  say "Jarvis" and the answer.
+- **Only after his name.** Speech without "Jarvis" is dropped as sound, before
+  anything reads its words, and the sign does not move. After "Jarvis" alone he
+  waits 8 seconds for the request. (Without the files of `jarvis_name.py`,
+  below, each sentence has to be read to find the name in it.)
 - **The sound waits.** When a song or a video plays, "Jarvis" pauses it, also
   in the middle of a sentence; it plays on from the same place once JARVIS has
   the whole request (`jarvis/jarvis_quiet.py`: Windows' own media control, and

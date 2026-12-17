@@ -148,7 +148,8 @@ REPEAT = re.compile(
     re.IGNORECASE,
 )
 APP_S = 30.0  # the app needs this long at most to open
-ANSWER_S = 12.0  # JARVIS asked something: the answer needs no "Jarvis"
+ANSWER_S = 60.0  # JARVIS asked something: "Jarvis, the second one" in this time is the answer
+NEARLY = 0.1  # this sure of the name, the words of the sentence decide; below it nobody reads them
 PAIR_S = 600.0  # "keep the browser right side", then "open VS Code in left side": next to it
 # What the user dictates, sentence by sentence, into the window in front.
 TYPING = re.compile(
@@ -193,12 +194,6 @@ def looped(text: str) -> bool:
     does that on unclear sound, and the sentence may never have been said."""
     said = [" ".join(re.findall(r"\w+", s.lower())) for s in re.split(r"[.!?\n]+", text)]
     return any(said.count(s) >= 3 for s in said if s)
-
-
-def echoes(text: str, question: str) -> bool:
-    """Is it the question itself, read aloud by the app?"""
-    heard = re.findall(r"\w+", text.lower())
-    return len(heard) > 2 and sum(w in question.lower() for w in heard) / len(heard) >= 0.7
 
 
 log = logging.getLogger("jarvis")
@@ -518,7 +513,8 @@ class Sign:
         if self.until and now >= self.until:
             self.state, self.text, self.until = "idle", self.IDLE, None
         # -55 dBFS and below is rest, -15 is full height.
-        loud = min(1.0, max(0.0, (self.level + 55.0) / 40.0))
+        # They move only while JARVIS listens to a request.
+        loud = min(1.0, max(0.0, (self.level + 55.0) / 40.0)) if self.state in ("hearing", "wake", "typing") else 0.0
         if self.state == "thinking":
             self.bars = [0.25 + 0.6 * (int(now * 8) % 5 == i) for i in range(5)]
         else:
@@ -597,6 +593,7 @@ class Jarvis:
         self.send = send
         self.quiet = quiet or jarvis_quiet.Quiet(MUTED_FILE)  # pauses nothing until it is started
         self.name_at = 0  # the block of sound in which the name was heard, until the listener is there
+        self.near: deque[tuple[int, float]] = deque(maxlen=300)  # (block, how sure) of what sounded a little like it
         self.resume = True  # what was paused plays again after this request
         self.telugu = telugu or jarvis_telugu.Recogniser()  # hears nothing until it is loaded
         self.sign = sign or NoSign()
@@ -618,7 +615,7 @@ class Jarvis:
         self.typing: tuple[int, str] | None = None  # the window that is dictated into, and the language
         self.typing_until = 0.0
         self.ringing: object | None = None  # a reminder that is being told
-        self.asked: tuple[str, str] | None = None  # a request and what the model asked back
+        self.asked: tuple[str, str, float] | None = None  # a request, what the model asked back, until when
         self.spoke_until = 0.0  # JARVIS's own voice is not listened to
         self.beside: tuple = (0.0, "", 0, None)  # the last window put on a side: when, side, window, its screen
         try:
@@ -741,45 +738,40 @@ class Jarvis:
     def hear(self, pcm16: np.ndarray, spoken_at: float | None = None, called: bool = False) -> tuple[str, str] | None:
         """`spoken_at`: when the speech began (monotonic), so an answer begun
         inside the wait after "Jarvis" counts however long it took. `called`:
-        the name was heard in it, perhaps after the words of a song."""
+        the name was heard in it, perhaps after the words of a song. Speech
+        that is not for JARVIS changes nothing, not even the sign."""
         if spoken_at is not None and spoken_at < self.spoke_until:
             self.rest()
             return None
-        self.sign.show("thinking", "Understanding\u2026")
+        now = time.monotonic() if spoken_at is None else spoken_at
+        mine = called or now < self.waiting_until or self.typing is not None
+        if mine:
+            self.sign.show("thinking", "Understanding\u2026")
         try:
             text, sure = transcribe(pcm16)
         except Exception as exc:
             log.warning("speech server unreachable (%s)", type(exc).__name__)
             self.sign.show("error", "Speech recognition is not running")
             return None
-        now = time.monotonic() if spoken_at is None else spoken_at
         text = self.names.right(text)
         if called and (m := NAMED.search(text)):
             text = text[m.start() :]
         if self.typing and not called and not WAKE.match(text) and now >= self.waiting_until:
             return self.dictated(pcm16, text)
-        asked, self.asked = self.asked, None
-        if asked and now < self.waiting_until and not WAKE.match(text) and echoes(text, asked[1]):
-            self.asked = asked  # the app reads its question aloud: not the answer
-            self.waiting_until = time.monotonic() + ANSWER_S
-            self.sign.show("wake", asked[1])
-            return None
-        answers = asked if now < self.waiting_until and not WAKE.match(text) else None
         what = self.decide_telugu(pcm16, text, sure, now, called)
         said = what[2] if what else ""
         self.in_telugu = what is not None
         if what is None:
             m = WAKE.match(text)
             if looped(text) or m and HINT.match(m[1]):
-                log.info("unclear speech, not used")
-                self.sign.show("missed", "I did not get that. Say it again")
+                if mine or m:
+                    log.info("unclear speech, not used")
+                    self.sign.show("missed", "I did not get that. Say it again")
                 return None
             what = self.decide(text, now)
         if what is None:
-            if NOISE.match(text):
+            if mine:
                 self.rest()
-            else:
-                self.sign.show("missed", 'Start with "Jarvis"')
             return None  # not addressed to JARVIS: dropped, never logged
         kind, cmd = what = what[:2]
         said = said or cmd
@@ -793,7 +785,10 @@ class Jarvis:
             beep("wake")
             return what
         self.request += 1
-        if answers and kind == "task":
+        answers, self.asked = self.asked, None
+        # "The second one" is an answer; "open Notepad" is a new request.
+        own = ENGLISH.match(cmd) or self.in_telugu and not jarvis_telugu.is_telugu(said)
+        if answers and kind == "task" and now < answers[2] and not own:
             self.ask_app(kind, f'{answers[0]}\n(You asked: "{answers[1]}" The user answers: "{cmd}")', said)
             return what
         if self.typing and (kind == "stop" or NO_TYPING.match(cmd)):
@@ -1378,8 +1373,7 @@ class Jarvis:
         notes = [str(n) for n in task.get("notes") or []] if isinstance(task, dict) else []
         done = bool(notes) and task.get("state") == "done" and request == self.request
         if done and notes[-1].rstrip().endswith("?"):
-            self.asked = (said, notes[-1].strip())
-            self.waiting_until = time.monotonic() + ANSWER_S
+            self.asked = (said, notes[-1].strip(), time.monotonic() + ANSWER_S)
             self.sign.show("wake", self.asked[1])
             beep("wake")
             return
@@ -1422,13 +1416,17 @@ def spot(jarvis: Jarvis, spotter, sound: queue.Queue, rate: int) -> None:
     while (x := sound.get()) is not None:
         block += 1
         if spotter.feed(even.feed(x)):
+            log.info("the name (%.2f)", spotter.score)
             jarvis.called(block)
+        if spotter.score >= NEARLY / 4:
+            jarvis.near.append((block, spotter.score))
 
 
 def follow(jarvis: Jarvis, cutter: Cutter, blocks: queue.Queue, rate: int, spots: bool) -> None:
-    """Cut what the microphone hears and hand it on, until there is no sound
-    at all for 5 s: the microphone is gone."""
-    began, block, called = 0.0, 0, False  # called: the name was heard in this stretch
+    """Cut what the microphone hears and hand on what is for JARVIS, until
+    there is no sound at all for 5 s: the microphone is gone. `spots`: other
+    speech is dropped here, as sound, before anything reads its words."""
+    began, block, first, called = 0.0, 0, 0, False  # called: the name was heard in this stretch
     while True:
         was = cutter.active
         stretch = cutter.feed(blocks.get(timeout=5))
@@ -1441,22 +1439,24 @@ def follow(jarvis: Jarvis, cutter: Cutter, blocks: queue.Queue, rate: int, spots
                 called, stretch = True, None
                 began = time.monotonic() - blocks.qsize() * BLOCK_S
                 continue
+        waits = jarvis.typing is not None or (began if was else time.monotonic()) < jarvis.waiting_until
         if cutter.active and not was:
-            began = time.monotonic() - blocks.qsize() * BLOCK_S
+            began, first = time.monotonic() - blocks.qsize() * BLOCK_S, block - PREROLL_BLOCKS - START_BLOCKS
             if jarvis.quiet.held:  # the request after "Jarvis" alone
                 jarvis.quiet.hold(WAITS_S)
-            jarvis.sign.show("hearing", "Listening\u2026")
+            if waits:
+                jarvis.sign.show("hearing", "Listening\u2026")
         if stretch is not None:
             mine, called = called, False
-            long = len(stretch) >= (MAX_S - 0.1) * rate  # it never falls silent: a song or a video
-            waits = began < jarvis.waiting_until or jarvis.typing
-            if not mine and spots and (long or jarvis.name_at) and not waits:
-                jarvis.rest()
-            else:
+            near = max((sure for at, sure in list(jarvis.near) if at >= first), default=0.0)
+            if not spots or mine or waits or near >= NEARLY and not jarvis.name_at:
                 jarvis.take(without_quiet_end(to_16k(stretch, rate)), began, mine)
+            elif near:
+                log.info("not the name (%.2f)", near)
         elif was and not cutter.active:  # too short to be speech
+            if called or waits:
+                jarvis.rest()
             called = False
-            jarvis.rest()
 
 
 def listen(jarvis: Jarvis, spotter=None) -> None:
@@ -1490,6 +1490,7 @@ def listen(jarvis: Jarvis, spotter=None) -> None:
         except Exception as exc:
             sound.put(None)
             jarvis.name_at = 0
+            jarvis.near.clear()
             jarvis.sign.level = -90.0
             jarvis.sign.show("nomic", "No microphone: JARVIS cannot hear")
             log.warning("microphone stopped (%s); trying again in 5 s", type(exc).__name__)
@@ -1513,7 +1514,7 @@ def show_states(sign: Sign) -> None:
         ("thinking", "Understanding\u2026"),
         ("wake", "Yes? Tell me what to do"),
         ("sent", "On it: open Notepad"),
-        ("missed", 'Start with "Jarvis"'),
+        ("missed", "I did not get that. Say it again"),
         ("error", "JARVIS is not running: open it from the Start menu"),
     ):
         sign.show(state, text)
