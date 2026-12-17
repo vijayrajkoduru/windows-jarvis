@@ -189,6 +189,15 @@ in the menu bar. It has no console window.
   `winrt-Windows.Storage.Streams` 4.2.1 (4!10.0.28000.3231), `psutil==7.2.2`
   and, with `--no-deps`, `pycaw==20260927`. Without the packages nothing is
   paused; without the files the name is heard only after a silence.
+- **Reading ahead** (`jarvis/jarvis_ears.py`, `Sentence` and `silence`): the
+  request is read at the first short stop, 0.3 s after the last word, or 0.5 s
+  with a speech server that needs 0.9 s or more. Its words decide how long a
+  silence ends it: 0.3 s after the name alone, "stop" or "volume up"; 0.7 s
+  after a whole request; 1.6 s when its end is missing ("open Notepad and").
+- **The window in front, without a model**: "select all", "copy this",
+  "paste", "cut", "undo", "redo", "save", and "delete them" after "select
+  all"; "open the recycle bin" and "empty the recycle bin", which deletes for
+  good and does not ask.
 - **Every day, without a model** (the files are in `%LOCALAPPDATA%\JARVIS`,
   on this PC only):
   - *Reminders, timers, alarms* (`jarvis_diary.py`, `reminders.json`): "remind
