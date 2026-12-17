@@ -1579,7 +1579,7 @@ class Jarvis:
                 self.sign.show("error", f"The AI account {about}: see Settings")
                 self.say(f"The AI account {about}")
                 return
-            log.warning("the task did not finish")
+            log.warning("the task did not finish (%s)", why[-160:] or "no reason given")
             used = any("mouse or keyboard" in str(note) for note in task.get("notes") or [])
             why = "You clicked or typed, so I stopped" if used else f"Could not finish: {said}"
             self.sign.show("error", why)
