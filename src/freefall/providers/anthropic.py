@@ -8,6 +8,9 @@ from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
+# These think before they answer unless told otherwise, inside max_tokens. A
+# screen command is one short line: thinking little starts it much sooner.
+EFFORT = {"claude-haiku-5-5": "low"}
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -27,7 +30,10 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         convo[-1]["content"] = blocks + convo[-1]["content"]
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
-        payload["system"] = system
+        # The same on every turn of a task: cached, it is read faster and costs a tenth.
+        payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+    if model in EFFORT:
+        payload["output_config"] = {"effort": EFFORT[model]}
     return payload
 
 
@@ -73,7 +79,9 @@ class AnthropicProvider:
                     yield text
             elif kind == "message_start":
                 usage = ev.get("message", {}).get("usage", {})
-                self.timing.input_tokens = usage.get("input_tokens")
+                cached = [usage.get(k) or 0 for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
+                fresh = usage.get("input_tokens")
+                self.timing.input_tokens = fresh if fresh is None else fresh + sum(cached)
             elif kind == "message_delta":
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
                 delta = ev.get("delta")

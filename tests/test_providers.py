@@ -52,7 +52,7 @@ def test_anthropic_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(
             [
-                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12, "cache_read_input_tokens": 30}}},
                 {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 "}},
                 {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "2\n"}},
                 {"type": "message_delta", "usage": {"output_tokens": 4}},
@@ -64,9 +64,16 @@ def test_anthropic_stream(mock, monkeypatch):
     assert "".join(collect(p)) == "click 1 2\n"
     body = json.loads(seen[0].content)
     assert seen[0].headers["x-api-key"] == "k"
-    assert body["system"] == "sys" and body["stream"] is True
+    assert body["system"] == [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
+    assert body["stream"] is True and body["output_config"] == {"effort": "low"}
     assert body["messages"][0]["content"][0]["type"] == "image"
-    assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
+    assert p.timing.input_tokens == 42 and p.timing.first_token_at is not None
+
+
+def test_effort_is_only_for_models_that_know_it():
+    from freefall.providers.anthropic import build_payload
+
+    assert "output_config" not in build_payload("claude-haiku-4-5", [Message("user", "hi")], [], 20)
 
 
 def test_gemini_stream(mock, monkeypatch):
