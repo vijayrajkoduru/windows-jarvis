@@ -396,7 +396,8 @@ def test_a_silent_speech_server_is_shown(monkeypatch):
         raise OSError
 
     monkeypatch.setattr(ears, "transcribe", down)
-    assert ears.Jarvis(sign=sign).hear(None) is None
+    assert ears.Jarvis(sign=sign).hear(None) is None and not sign.seen, "nobody called him"
+    assert ears.Jarvis(sign=sign).hear(None, called=ears.Call(sure=True)) is None
     assert sign.seen[-1] == ("error", "Speech recognition is not running")
 
 
@@ -1372,7 +1373,8 @@ class Held:
 
 
 def speak(monkeypatch, *stretches, tasks=(), telugu=(), paused=True):
-    """Each (text, name heard in it?) through the listener; what the sound was told, and the requests."""
+    """Each (text, name heard in it?) through the listener; what the sound was
+    told, and the requests. "perhaps": it only sounded like the name."""
     sent = []
 
     def control(op, **args):
@@ -1387,10 +1389,13 @@ def speak(monkeypatch, *stretches, tasks=(), telugu=(), paused=True):
     monkeypatch.setattr(jarvis, "play_video", lambda *args: sent.append(("video", args[0].what)))
     for text, called in stretches:
         monkeypatch.setattr(ears, "transcribe", lambda pcm, text=text: (text, 0.9))
+        call = None
         if called:
-            jarvis.called(1)
-            jarvis.name_at = 0  # the listener is there
-        jarvis.take(None, ears.time.monotonic(), called)
+            monkeypatch.setattr(ears, "named", lambda piece, telugu, sure=called: sure is True)
+            jarvis.perhaps(1, None)
+            jarvis.name_at, call = 0, jarvis.call  # the listener is there
+        jarvis.take(None, ears.time.monotonic(), call)
+    speak.sign = [state for state, _ in jarvis.sign.seen]
     return quiet.told, [s for s in sent if s[0] != "tasks"]
 
 
@@ -1411,6 +1416,69 @@ def test_the_words_of_the_song_before_the_name_are_left_out(monkeypatch):
 
 def test_a_wrong_alarm_only_lets_the_sound_go_on(monkeypatch):
     assert speak(monkeypatch, ("the service is good", True)) == (["hold", "play again"], [])
+    assert speak.sign[-1] == "idle"
+
+
+def test_what_only_sounds_like_the_name_moves_nothing(monkeypatch):
+    assert speak(monkeypatch, ("the service is good", "perhaps")) == ([], [])
+    assert speak(monkeypatch, ("the the the. the the the. the the the.", "perhaps")) == ([], [])
+    assert speak.sign == []
+
+
+def test_the_name_in_the_whole_sentence_counts_when_the_short_piece_had_none(monkeypatch):
+    assert speak(monkeypatch, ("add the onions Jarvis, open Notepad.", "perhaps")) == (
+        [],
+        [("run_task", "open Notepad")],
+    )
+
+
+def test_the_name_is_read_before_anything_shows(monkeypatch):
+    service, jarvis = "\u0c38\u0c30\u0c4d\u0c35\u0c40\u0c38\u0c4d", "\u0c1c\u0c3e\u0c30\u0c4d\u0c35\u0c3f\u0c38\u0c4d"
+    looks, whisper = [], ["the service"]
+
+    def read(pcm, timeout):
+        if not whisper:
+            raise OSError
+        return whisper[0], 0.9
+
+    monkeypatch.setattr(ears, "transcribe", read)
+    assert ears.named(looks.append, Telugu(jarvis)) and looks == [0.0]
+    assert ears.named(looks.append, Telugu(service, f"{service} {jarvis}")) and looks[1:] == [0.0, ears.AFTER_S]
+    assert not ears.named(looks.append, Telugu(service, service))
+    whisper[0] = "Jarvis, open"
+    assert ears.named(looks.append, Telugu())
+    whisper.clear()
+    assert not ears.named(looks.append, Telugu()), "the speech server is gone"
+
+
+def test_the_sound_around_the_name_is_what_is_read():
+    class Spotter:
+        score, fed = 0.0, 0
+
+        def feed(self, x):
+            self.fed += 1
+            return self.fed == 100
+
+    got, sound = [], ears.queue.Queue()
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
+    jarvis.perhaps = lambda block, piece: got.append((block, piece))
+    for n in range(1, 201):
+        sound.put(np.full(480, n, np.int16))
+    sound.put(None)
+    ears.spot(jarvis, Spotter(), sound, 16000)
+    [(block, piece)] = got
+    assert block == 100
+    assert [piece(0.0)[0], piece(0.0)[-1]] == [47, 100]  # 1.6 s until the name's end
+    assert [piece(0.6)[0], piece(0.6)[-1]] == [47, 120]
+
+
+def test_a_late_answer_about_the_name_shows_nothing(monkeypatch):
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
+    monkeypatch.setattr(ears, "named", lambda piece, telugu: True)
+    call = ears.Call()
+    assert not jarvis.settle(call)
+    jarvis.make_sure(call, None)
+    assert jarvis.sign.seen == [] and jarvis.quiet.told == [] and not call.sure
 
 
 @pytest.mark.parametrize(
@@ -1448,8 +1516,10 @@ def followed(monkeypatch, blocks, name_at=0, spots=True, near=0.0, waiting=False
     something in it sounded like the name."""
     jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
     taken = []
-    monkeypatch.setattr(jarvis, "take", lambda pcm, began, called: taken.append((round(len(pcm) / 16000, 1), called)))
-    jarvis.name_at = round(name_at / ears.BLOCK_S)
+    monkeypatch.setattr(
+        jarvis, "take", lambda pcm, began, called: taken.append((round(len(pcm) / 16000, 1), bool(called)))
+    )
+    jarvis.name_at, jarvis.call = round(name_at / ears.BLOCK_S), ears.Call(sure=True)
     jarvis.near.append((round(2 / ears.BLOCK_S), near))
     jarvis.waiting_until = float("inf") if waiting else 0.0
     get = blocks.get

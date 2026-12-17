@@ -169,7 +169,10 @@ in the menu bar. It has no console window.
   it again". Everyday ones work in Telugu too. When JARVIS asks something back,
   say "Jarvis" and the answer.
 - **Only after his name.** Speech without "Jarvis" is dropped as sound, before
-  anything reads its words, and the sign does not move. After "Jarvis" alone he
+  anything reads its words, and the sign does not move. Other words sound like
+  the name at times: the 1.6 seconds before it are then read first, and only
+  when the name is in them does the sign move and the sound stop, about a
+  second after the name. After "Jarvis" alone he
   waits 8 seconds for the request. (Without the files of `jarvis_name.py`,
   below, each sentence has to be read to find the name in it.)
 - **The sound waits.** When a song or a video plays, "Jarvis" pauses it, also
