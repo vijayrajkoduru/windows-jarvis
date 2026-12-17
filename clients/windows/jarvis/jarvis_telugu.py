@@ -224,6 +224,29 @@ _SEARCH = re.compile(
 _SIDE_THEN = re.compile(rf"^(?:(?P<left>{_LEFT})|(?P<right>{_RIGHT}))\s+(?P<rest>\S.*)$")
 # Only a screen: from now on everything opens there.
 _USE = re.compile(rf"^(?:(?:అన్ని|అన్నీ|ఎప్పుడు|ఎప్పుడూ|మాత్రమే)\s+)*(?:{_OPENED}(?:{_DO})?|వాడ\S{{0,3}}|యూస్(?:{_DO})?){_END}")
+_VIDEOS, _SOUND = r"(?:వీడియో|పాట|సాంగ్|మ్యూజిక్)(?:ని|ను)?", r"(?:సౌండ్|వాల్యూ?మ్|వాల్యూం|శబ్దం)(?:ని|ను)?"
+# Requests done at once (jarvis_controls), in English.
+_QUICK = [
+    (re.compile(rf"^(?:{rx}){_END}"), english)
+    for rx, english in (
+        (rf"(?:\S{{0,8}}డ్\s*|ప్రకటన\s*)?(?:ని|ను)?\s*స్కిప్(?:{_DO})?", "skip the ad"),
+        (rf"{_VIDEOS}\s*(?:ఆపు|ఆపండి|ఆప[ేె]య్?[ిీ]?|పాజ్(?:{_DO})?|స్టాప్(?:{_DO})?)|పాజ్(?:{_DO})?", "pause the video"),
+        (rf"(?:{_VIDEOS}\s*)?(?:కంటిన్యూ|రెజ్యూమ్)(?:{_DO})?", "resume"),
+        (rf"(?:నెక్స్ట్|తర్వాతి|తరువాతి|తర్వాత)\s*{_VIDEOS}(?:\s*(?:ప్లే|{_OPENED})?(?:{_DO})?|\s*పెట్టు)?", "next video"),
+        (rf"{_SOUND}\s*(?:పెంచ\S{{0,3}}|ఎక్కువ(?:{_DO})?|అప్(?:{_DO})?)", "volume up"),
+        (rf"{_SOUND}\s*(?:తగ్గించ\S{{0,3}}|తగ్గిం\S{{0,3}}|తక్కువ(?:{_DO})?|డౌన్(?:{_DO})?)", "volume down"),
+        (rf"(?:{_SOUND}\s*)?మ్యూట్(?:{_DO})?", "mute"),
+        (r"(?:ఇప్పుడు\s*)?(?:టై[ంమ]్?|సమయం)\s*(?:ఎంత\S{0,5}|చెప్పు)(?:\s*(?:అయింది|అయ్యింది|ఉంది))?", "what time is it"),
+        (r"(?:ఈ\s*రోజు\s*)?(?:తేదీ|డేట్)\s*(?:ఎంత|ఏంటి|ఏమిటి|చెప్పు)", "what is the date"),
+        (r"(?:బ్యాటరీ|బ్యాటరి)\s*(?:ఎంత|చెప్పు)(?:\s*ఉంది)?", "battery"),
+        (
+            rf"(?:అన్ని|అన్నీ)\s*బ్రౌజర్\S{{0,3}}\s*క్లోజ్(?:{_DO})?|బ్రౌజర్\S{{0,3}}\s*(?:అన్ని|అన్నీ)\s*క్లోజ్(?:{_DO})?",
+            "close all browsers",
+        ),
+        (r"డెస్క్\s?టాప్\s*(?:చూపించు|చూపు)", "show desktop"),
+        (rf"స్క్రీన్\s?షాట్\s*(?:తీ\S{{1,5}}|{_DO})?", "take a screenshot"),
+    )
+]
 _START_MENU = re.compile(r"^స్టార్ట్\s*మ[ిీెే]న\S{0,4}\s+")
 _FULL_VIDEO = re.compile(
     rf"^(?:వీడియో(?:ని|ను)?\s*)?ఫు?ల్\s*{_SCREEN}(?:\s*(?:లో|కి|ని))?\s*(?:(?P<off>ఆఫ్|క్లోజ్|తీసెయ్|వద్దు|ఎగ్జిట్)(?:{_DO})?"
@@ -304,6 +327,9 @@ def command(text: str, names=None) -> str | None:
     m = _SCROLL.match(text)
     if m:
         return "scroll down" if m["down"] else "scroll up"
+    for rx, english in _QUICK:
+        if rx.match(text):
+            return english
     m = _FULL_VIDEO.match(text)
     if m:
         return "exit full screen" if m["off"] else "full screen"

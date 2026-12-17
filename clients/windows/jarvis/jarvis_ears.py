@@ -45,6 +45,7 @@ import wave
 from collections import deque
 from pathlib import Path
 
+import jarvis_controls
 import jarvis_links
 import jarvis_telugu
 import jarvis_videos
@@ -129,6 +130,11 @@ _START_MENU = re.compile(
 )
 # A request about screens or sides that the model gets: it is told what is where.
 PLACES = re.compile(r"\b(?:screens?|monitors?|displays?|side|left|right|laptop|hp)\b", re.IGNORECASE)
+REPEAT = re.compile(
+    r"^(?:do\s+(?:it|that|the\s+same)\s+again|(?:once\s+)?again|repeat(?:\s+(?:it|that))?|one\s+more\s+time)$",
+    re.IGNORECASE,
+)
+ANSWER_S = 12.0  # JARVIS asked something: the answer needs no "Jarvis"
 PAIR_S = 600.0  # "keep the browser right side", then "open VS Code in left side": next to it
 _VERB = re.compile(r"^(open|close|maximi[sz]e|minimi[sz]e|play|search)(?:e?d)?\s*[,.]?\s+", re.IGNORECASE)
 
@@ -143,6 +149,12 @@ def looped(text: str) -> bool:
     does that on unclear sound, and the sentence may never have been said."""
     said = [" ".join(re.findall(r"\w+", s.lower())) for s in re.split(r"[.!?\n]+", text)]
     return any(said.count(s) >= 3 for s in said if s)
+
+
+def echoes(text: str, question: str) -> bool:
+    """Is it the question itself, read aloud by the app?"""
+    heard = re.findall(r"\w+", text.lower())
+    return len(heard) > 2 and sum(w in question.lower() for w in heard) / len(heard) >= 0.7
 
 
 log = logging.getLogger("jarvis")
@@ -508,6 +520,9 @@ class Jarvis:
         self.names = jarvis_links.Names(NAMES_FILE)
         self.videos = jarvis_videos.Finder()
         self.channel_until = 0.0  # the user's channel was opened a short time ago
+        self.last = ""  # the last task, for "do it again"
+        self.asked: tuple[str, str] | None = None  # a request and what the model asked back
+        self.spoke_until = 0.0  # JARVIS's own voice is not listened to
         self.beside: tuple = (0.0, "", 0, None)  # the last window put on a side: when, side, window, its screen
         try:
             self.screen = SCREEN_FILE.read_text(encoding="utf-8").strip()
@@ -598,6 +613,9 @@ class Jarvis:
     def hear(self, pcm16: np.ndarray, spoken_at: float | None = None) -> tuple[str, str] | None:
         """`spoken_at`: when the speech began (monotonic), so an answer begun
         inside the wait after "Jarvis" counts however long it took."""
+        if spoken_at is not None and spoken_at < self.spoke_until:
+            self.rest()
+            return None
         self.sign.show("thinking", "Understanding\u2026")
         try:
             text, sure = transcribe(pcm16)
@@ -607,6 +625,13 @@ class Jarvis:
             return None
         now = time.monotonic() if spoken_at is None else spoken_at
         text = self.names.right(text)
+        asked, self.asked = self.asked, None
+        if asked and now < self.waiting_until and not WAKE.match(text) and echoes(text, asked[1]):
+            self.asked = asked  # the app reads its question aloud: not the answer
+            self.waiting_until = time.monotonic() + ANSWER_S
+            self.sign.show("wake", asked[1])
+            return None
+        answers = asked if now < self.waiting_until and not WAKE.match(text) else None
         what = self.decide_telugu(pcm16, text, sure, now)
         said = what[2] if what else ""
         if what is None:
@@ -633,6 +658,15 @@ class Jarvis:
             beep("wake")
             return what
         self.request += 1
+        if answers and kind == "task":
+            self.ask_app(kind, f'{answers[0]}\n(You asked: "{answers[1]}" The user answers: "{cmd}")', said)
+            return what
+        if kind == "task" and REPEAT.match(cmd) and self.last:
+            cmd = said = self.last
+        elif kind == "task":
+            self.last = cmd
+        if kind == "task" and self.at_once(cmd):
+            return what
         if kind == "task" and (self.use_screen(cmd) or self.full_screen(cmd) or self.place_window(cmd)):
             return what
         both = OPEN_TYPE.match(cmd) if kind == "task" else None
@@ -669,6 +703,138 @@ class Jarvis:
             cmd = f"{cmd}\n({where})"
         self.ask_app(kind, direct or cmd, said)
         return what
+
+    def at_once(self, cmd: str) -> bool:
+        """The video, the volume, two windows, small questions. False: not one."""
+        both, screen = jarvis_windows.on_screen(cmd, sides=False)
+        pair = jarvis_controls.two(both) if screen else None
+        if not pair:
+            pair, screen = jarvis_controls.two(cmd), ""
+        if pair:
+            self.sign.show("sent", f"On it: {cmd}")
+            beep("sent")
+            threading.Thread(target=self.side_by_side, args=(pair, screen, self.request), daemon=True).start()
+            return True
+        action, amount = jarvis_controls.asked(cmd) or ("", 0)
+        if not action:
+            return False
+        desktop = jarvis_windows.Desktop()
+        if action in jarvis_controls.VIDEO:
+            hwnds = desktop.browsers("youtube")
+            if not hwnds and action not in ("pause", "play"):
+                return False
+            self.sign.show("sent", f"On it: {cmd}")
+            args = (action, amount, hwnds, cmd, self.request)
+            threading.Thread(target=self.video, args=args, daemon=True).start()
+            return True
+        done = f"Done: {cmd}"
+        if action in ("time", "date", "battery", "screens"):
+            done = jarvis_controls.answer(action, desktop)
+            self.say(done)
+        elif action == "help":
+            done = jarvis_controls.HELP
+        elif action in ("set", "up", "down", "mute"):
+            jarvis_controls.volume(action, amount)
+        elif action == "browsers":
+            hwnds = desktop.browsers()
+            closed = [desktop.place(h, "close") for h in hwnds]
+            done = done if all(closed) else "A browser is asking you something before it closes"
+        elif action == "desktop":
+            jarvis_controls.key(0x5B, 0x44)  # Windows + D
+        elif action == "screenshot":
+            jarvis_controls.key(0x5B, 0x2C)  # Windows + Print Screen
+            done = "Saved in Pictures, Screenshots"
+        elif action == "lock":
+            ctypes.windll.user32.LockWorkStation()
+        elif action == "swap" and not desktop.swap():
+            done = "I could not swap them"
+        self.sign.show("sent", done)
+        beep("sent")
+        return True
+
+    def say(self, text: str) -> None:
+        """Aloud, with Windows' own voice; only on the sign without one."""
+
+        def speak() -> None:
+            self.spoke_until = float("inf")
+            try:
+                import comtypes.client
+
+                comtypes.CoInitialize()
+                comtypes.client.CreateObject("SAPI.SpVoice").Speak(text)
+            except Exception as exc:
+                log.info("no voice (%s)", type(exc).__name__)
+            self.spoke_until = time.monotonic() + 0.3
+
+        threading.Thread(target=speak, args=(), daemon=True).start()
+
+    def video(self, action: str, amount: int, hwnds: list[int], cmd: str, request: int) -> None:
+        """Press the player's own button; ahead and behind are its L and J keys."""
+
+        def go_on() -> bool:
+            return request == self.request
+
+        try:
+            if action in ("ahead", "behind"):
+                if hwnds[0] != foreground() and not finished(start("open browser"), go_on):
+                    return
+                for _ in range(max(1, min(amount, 120) // 10) if wait_in_front("youtube", go_on, 4.0) else 0):
+                    if not finished(start(f"press {'l' if action == 'ahead' else 'j'}"), go_on):
+                        return
+                beep("sent")
+                return
+            if not hwnds:
+                jarvis_controls.key(0xB3)  # no YouTube: the play key, for any other player
+                return
+            try:
+                player = jarvis_controls.Player()
+            except Exception as exc:
+                log.info("the page's buttons cannot be read (%s)", type(exc).__name__)
+                self.ask_app("task", cmd, cmd)
+                return
+            # An advert can be skipped only after some seconds.
+            how = jarvis_controls.video(action, player, hwnds, go_on, 8.0 if action == "skip" else 1.5)
+            if not go_on():
+                return
+            none = "There is no ad to skip now" if action == "skip" else "I see no video there"
+            self.sign.show("missed" if how == "none" else "sent", none if how == "none" else f"Done: {cmd}")
+            beep("error" if how == "none" else "sent")
+        except Exception as exc:
+            log.warning("could not finish: %s", type(exc).__name__)
+            self.sign.show("error", "JARVIS could not finish that")
+
+    def side_by_side(self, pair: list[tuple[str, str]], screen: str, request: int) -> None:
+        """Two windows, each at its place; opened when needed. Two sides are
+        the halves of one screen: `screen`, or the first window's."""
+
+        def go_on() -> bool:
+            return request == self.request
+
+        try:
+            desktop, work, missing = jarvis_windows.Desktop(), None, []
+            for name, place in pair:
+                hwnd = desktop.find(name)
+                if not hwnd:
+                    if self.refused(reply := start(f"open {name}")) or not finished(reply, go_on):
+                        missing.append(name)
+                        continue
+                    end = time.monotonic() + 15.0
+                    while not (hwnd := desktop.find(name)) and time.monotonic() < end and go_on():
+                        time.sleep(0.3)
+                if not go_on():
+                    return
+                side = place in ("left", "right")
+                where = f"{screen}+{place}" if side and screen and not work else place
+                if not hwnd or not desktop.place(hwnd, where, work):
+                    missing.append(name)
+                elif side:
+                    work = desktop.monitor(hwnd)
+            if missing:
+                self.sign.show("error", f"I could not place {' and '.join(missing)}")
+                beep("error")
+        except Exception as exc:
+            log.warning("could not finish: %s", type(exc).__name__)
+            self.sign.show("error", "JARVIS could not finish that")
 
     def use_screen(self, cmd: str) -> bool:
         """ "Use the second screen": from now on everything opens there."""
@@ -900,6 +1066,14 @@ class Jarvis:
                 task = control("task_status", id=task["task_id"]).get("value")
         except Exception as exc:
             log.warning("lost sight of the task: %s", type(exc).__name__)
+            return
+        notes = [str(n) for n in task.get("notes") or []] if isinstance(task, dict) else []
+        done = bool(notes) and task.get("state") == "done" and request == self.request
+        if done and notes[-1].rstrip().endswith("?"):
+            self.asked = (said, notes[-1].strip())
+            self.waiting_until = time.monotonic() + ANSWER_S
+            self.sign.show("wake", self.asked[1])
+            beep("wake")
             return
         # Stopped by the user, or a later request: nothing to say.
         if isinstance(task, dict) and task.get("state") == "stopped" and request == self.request:

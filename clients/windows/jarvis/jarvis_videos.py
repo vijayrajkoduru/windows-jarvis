@@ -169,6 +169,17 @@ def alike(said: str, title: str) -> float:
     return best if len(want) > 3 or best >= 0.8 else 0.0  # a short word is easily like another
 
 
+def run_together(said: str, title: str) -> float:
+    """`alike` without the single words: "Loori Chaperpulsu"."""
+    want, best = sound(said.replace(" ", "")), 0.0
+    for part in re.split(r"[|,:()\[\]#]|\s-\s", title.lower()):
+        have = [sound(w) for w in part.split() if w not in _SMALL and sound(w)]
+        for i in range(len(have)):
+            for end in range(i + 1, min(len(have), i + 4) + 1):
+                best = max(best, _ratio(want, "".join(have[i:end])))
+    return best if len(want) > 4 else 0.0
+
+
 class Finder:
     def __init__(self, fetch=fetch):
         self.fetch = fetch
@@ -211,6 +222,11 @@ class Finder:
                 dish = [v for v in mine if alike(_IN_TELUGU.get(word, ""), v.title) >= 0.9]
                 if dish:
                     return dish[0]
+            # Heard so badly that the words are cut elsewhere: only when one
+            # title is clearly nearer than every other.
+            near_by = sorted(((run_together(what, v.title), -i) for i, v in enumerate(mine)), reverse=True)
+            if near_by and near_by[0][0] >= 0.6 and (len(near_by) == 1 or near_by[0][0] - near_by[1][0] >= 0.15):
+                return mine[-near_by[0][1]]
         if not search:
             return None
         found = self.fetch(SEARCH + quote_plus(f"{name} {what}".strip()))

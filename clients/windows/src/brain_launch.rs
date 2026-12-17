@@ -335,11 +335,11 @@ mod tests {
         assert_eq!(p.path, Path::new(r"D:\py\python.exe"));
         assert!(!p.bundled);
 
-        let venv = |p: &Path| p == Path::new(r"D:\vijjupro\.venv\Scripts\python.exe");
-        let checkout = Path::new(r"D:\vijjupro\clients\target\debug");
+        let venv = |p: &Path| p == Path::new(r"D:\JARVIS\.venv\Scripts\python.exe");
+        let checkout = Path::new(r"D:\JARVIS\clients\target\debug");
         assert_eq!(
             find_python(checkout, Some(""), venv).unwrap().path,
-            Path::new(r"D:\vijjupro\.venv\Scripts\python.exe")
+            Path::new(r"D:\JARVIS\.venv\Scripts\python.exe")
         );
         assert_eq!(find_python(checkout, None, |_| false), None);
     }

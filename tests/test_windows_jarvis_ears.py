@@ -18,8 +18,10 @@ win = ears.jarvis_windows
 
 
 @pytest.fixture(autouse=True)
-def no_chosen_screen(tmp_path, monkeypatch):
+def nothing_of_this_pc(tmp_path, monkeypatch):
+    """Not the names and the screen of whoever runs the tests."""
     monkeypatch.setattr(ears, "SCREEN_FILE", tmp_path / "screen.txt")
+    monkeypatch.setattr(ears, "NAMES_FILE", tmp_path / "no-names.json")
 
 
 class FakeSign(ears.NoSign):
@@ -475,6 +477,7 @@ def test_a_side_a_screen_or_both(said, what, place):
         ("keep the browser left side in HP monitor", ("second+left", "the browser")),
         ("keep the VS code left side", ("left", "the VS code")),
         ("move this to the HP monitor", ("second", "")),
+        ("drag the browser to laptop", ("first", "the browser")),
     ],
 )
 def test_windows_go_to_a_side_of_a_screen(said, done):
@@ -760,6 +763,7 @@ WATCH = "open https://www.youtube.com/watch?v="
         ("Jarvis, play a fish curry video", "other000001"),
         ("Jarvis, play the fish curry video in Anna Kitchen", "fish0000001"),
         ("Jarvis, play Anna Kitchen Chapel producer video", "fish0000001"),
+        ("Jarvis, open the Loori Chaperpulsu in Anna Kitchen", "fish0000001"),
         ("Jarvis, open YouTube and go to Anna Kitchen, near video", "rasam000001"),
     ],
 )
@@ -907,7 +911,7 @@ te = ears.jarvis_telugu
         ("టాలీ ఓపెన్ చేయి", None),
         ("నోట్ ప్యాడ్ ఓపెన్ చేసి హలో అని టైప్ చేయి", None),
         ("ఈ రోజు వాతావరణం ఎలా ఉంది", None),
-        ("వీడియో ఆపు", None),
+        ("వీడియో ఎడిట్ చేసి పంపు", None),
         ("ఇది మూసెయ్", None),
         ("యూట్యూబ్ లో చేపల కూర వెతుకు", None),
     ],
@@ -1005,3 +1009,207 @@ def test_the_quiet_end_is_cut():
     cut = ears.without_quiet_end(np.concatenate([loud, np.zeros(16000, np.int16)]))
     assert 16000 + 4800 - 480 <= len(cut) <= 16000 + 4800 + 480
     assert len(ears.without_quiet_end(np.zeros(16000, np.int16))) == 16000
+
+
+controls = ears.jarvis_controls
+
+
+@pytest.mark.parametrize(
+    "said, action",
+    [
+        ("skip the ad", ("skip", 0)),
+        ("skip the add", ("skip", 0)),
+        ("skip that", ("skip", 0)),
+        ("keep the ad", ("skip", 0)),
+        ("Pass the video", ("pause", 0)),
+        ("stop the video", ("pause", 0)),
+        ("play the video", ("play", 0)),
+        ("resume", ("play", 0)),
+        ("next video", ("next", 0)),
+        ("skip forward", ("ahead", 0)),
+        ("go forward 30 seconds", ("ahead", 30)),
+        ("go back 10 seconds", ("behind", 10)),
+        ("turn up the volume", ("up", 0)),
+        ("volume down", ("down", 0)),
+        ("set the volume to 40 percent", ("set", 40)),
+        ("unmute", ("mute", 0)),
+        ("what time is it", ("time", 0)),
+        ("what is the date today", ("date", 0)),
+        ("battery", ("battery", 0)),
+        ("how many streets I am having", ("screens", 0)),
+        ("Close the browsers, all browsers", ("browsers", 0)),
+        ("take a screenshot", ("screenshot", 0)),
+        ("lock the computer", ("lock", 0)),
+        ("swap the screens", ("swap", 0)),
+        ("go back", None),  # the browser's page back
+        ("go forward", None),
+        ("close the browser", None),
+        ("play a video", None),
+        ("play the next video and like it", None),
+        ("skip the second paragraph", None),
+        ("what time is the meeting", None),
+        ("lock the document for editing", None),
+        ("keep the browser on the right side", None),
+    ],
+)
+def test_what_is_done_without_a_model(said, action):
+    assert controls.asked(said) == action
+
+
+@pytest.mark.parametrize(
+    "said, windows",
+    [
+        ("VS Code left, browser right", [("VS Code", "left"), ("browser", "right")]),
+        (
+            "keep the browser on the right side and VS Code on the left side",
+            [("VS Code", "left"), ("browser", "right")],
+        ),
+        ("open Notepad left side, File Explorer right side", [("Notepad", "left"), ("File Explorer", "right")]),
+        ("VS Code left screen, browser right screen", [("VS Code", "left_screen"), ("browser", "right_screen")]),
+        ("put Word on the laptop and the browser on the HP", [("Word", "first"), ("browser", "second")]),
+        ("browser and Notepad side by side", [("browser", "left"), ("Notepad", "right")]),
+        ("open YouTube on the second screen and play a video", None),
+        ("open Word on the second screen, keep it on the left side", None),
+        ("keep the browser on the right side", None),
+        ("what is left", None),
+    ],
+)
+def test_two_windows_in_one_sentence(said, windows):
+    assert controls.two(said) == windows
+
+
+@pytest.mark.parametrize(
+    "said, moved",
+    [
+        ("VS Code left, browser right", [("VS Code", "left", None), ("browser", "right", (0, 0, 100, 100))]),
+        (
+            "keep VS Code left side, browser right side in second screen",
+            [("VS Code", "second+left", None), ("browser", "right", (100, 0, 200, 100))],
+        ),
+        (
+            "VS Code left screen, browser right screen",
+            [("VS Code", "left_screen", None), ("browser", "right_screen", None)],
+        ),
+    ],
+)
+def test_two_windows_are_placed_together(monkeypatch, screens, said, moved):
+    assert hear(monkeypatch, f"Jarvis, {said}", reply=DONE)[1] == []
+    assert screens.moved == moved
+
+
+class Page:
+    """A player page with these buttons; what was pressed."""
+
+    def __init__(self, *pages):
+        self.pages, self.pressed = list(pages), []
+
+    def buttons(self, hwnd):
+        page = self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
+        if isinstance(page, Exception):
+            raise page
+        return [(cls, name, name) for cls, name in page]
+
+    def press(self, element):
+        self.pressed.append(element)
+
+
+PLAYING, PAUSED = (
+    ("ytp-play-button ytp-button", "Pause (k)"),
+    ("ytp-play-button ytp-button", "Play keyboard shortcut k"),
+)
+SKIP, OTHER = ("ytp-skip-ad-button", "Skip"), ("yt-skip", "Skip navigation")
+
+
+@pytest.mark.parametrize(
+    "action, pages, how, pressed",
+    [
+        ("pause", [[OTHER, PLAYING]], "done", ["Pause (k)"]),
+        ("pause", [[PAUSED]], "already", []),
+        ("play", [[PAUSED]], "done", ["Play keyboard shortcut k"]),
+        ("play", [[PLAYING]], "already", []),
+        ("skip", [[OTHER, PLAYING], OSError(), [OTHER, PLAYING, SKIP]], "done", ["Skip"]),
+        ("skip", [[OTHER, PLAYING]], "none", []),
+        ("next", [[PLAYING, ("ytp-next-button ytp-button", "Next")]], "done", ["Next"]),
+    ],
+)
+def test_the_players_own_buttons(monkeypatch, action, pages, how, pressed):
+    now = [0.0]
+    monkeypatch.setattr(controls.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(controls.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    page = Page(*pages)
+    assert controls.video(action, page, [7], lambda: True, 2.0) == how and page.pressed == pressed
+
+
+def test_skip_the_ad_needs_no_model_and_a_page_without_one_says_so(monkeypatch, screens):
+    monkeypatch.setattr(screens, "browsers", lambda self, title="": [7], raising=False)
+    for how, shown in (("done", ("sent", "Done: skip the ad")), ("none", ("missed", "There is no ad to skip now"))):
+        monkeypatch.setattr(controls, "Player", lambda: None)
+        monkeypatch.setattr(controls, "video", lambda *a, how=how: how)
+        _, sent, seen = hear(monkeypatch, "Jarvis, skip the ad")
+        assert sent == [] and seen[-1] == shown
+
+    def missing():
+        raise ImportError
+
+    monkeypatch.setattr(controls, "Player", missing)
+    assert hear(monkeypatch, "Jarvis, skip the ad")[1] == [("run_task", "skip the ad")], "comtypes is not there"
+    monkeypatch.setattr(screens, "browsers", lambda self, title="": [], raising=False)
+    assert hear(monkeypatch, "Jarvis, skip the ad")[1] == [("run_task", "skip the ad")], "no YouTube page"
+
+
+def test_the_answer_to_a_question_needs_no_name(monkeypatch):
+    question = "Which window should I put on the second screen?"
+    reply = {"value": {"task_id": 1, "state": "done", "notes": [question]}}
+    says = ["Jarvis, tidy my windows", "which window should I put on the", "DaVinci", "other talk"]
+    _, sent, seen = hear(monkeypatch, *says, reply=reply)
+    asked = f'(You asked: "{question}" The user answers: "DaVinci")'
+    tasks = [text for op, text in sent if op == "run_task"]
+    assert tasks[:2] == ["tidy my windows", f"tidy my windows\n{asked}"], "its own voice is not the answer"
+    assert ("wake", question) in seen
+
+
+def test_do_it_again(monkeypatch):
+    _, sent, _ = hear(monkeypatch, "Jarvis, open Notepad", "Jarvis, do it again")
+    assert sent == [("run_task", "open Notepad")] * 2
+    assert hear(monkeypatch, "Jarvis, again")[1] == [("run_task", "again")], "nothing before it"
+
+
+def test_small_questions_are_answered_aloud(monkeypatch, screens):
+    spoken = []
+    monkeypatch.setattr(ears.Jarvis, "say", lambda self, text: spoken.append(text))
+    monkeypatch.setattr(screens, "by_screen", lambda self: (["Resolve"], ["msedge", "Code", "msedge"]), raising=False)
+    _, sent, seen = hear(monkeypatch, "Jarvis, what is on my screens?")
+    assert sent == [] and spoken == [seen[-1][1]]
+    assert spoken[0] == (
+        "You have two screens. First screen, the laptop: DaVinci Resolve. Second screen: Edge, VS Code"
+    )
+    assert controls.answer("time", None).endswith(("AM", "PM"))
+    assert controls.answer("date", None).startswith("Today is ")
+
+
+def test_its_own_voice_is_not_listened_to(monkeypatch):
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu())
+    jarvis.spoke_until = 10.0
+    monkeypatch.setattr(ears, "transcribe", lambda pcm: pytest.fail("it listened to itself"))
+    assert jarvis.hear(None, 9.0) is None
+
+
+@pytest.mark.parametrize(
+    "said, done",
+    [
+        ("డ్ స్కిప్ చే", "skip the ad"),
+        ("యాడ్ స్కిప్ చేయి", "skip the ad"),
+        ("వీడియో ఆపు", "pause the video"),
+        ("నెక్స్ట్ వీడియో ప్లే చేయి", "next video"),
+        ("సౌండ్ పెంచు", "volume up"),
+        ("వాల్యూమ్ తగ్గించు", "volume down"),
+        ("ఇప్పుడు టైమ్ ఎంత", "what time is it"),
+        ("బ్యాటరీ ఎంత ఉంది", "battery"),
+        ("అన్ని బ్రౌజర్లు క్లోజ్ చేయి", "close all browsers"),
+        ("స్క్రీన్ షాట్ తీయి", "take a screenshot"),
+        ("ఆపు", "stop"),
+    ],
+)
+def test_quick_requests_in_telugu(said, done):
+    assert ears.jarvis_telugu.command(said) == done
+    assert done == "stop" or controls.asked(done)

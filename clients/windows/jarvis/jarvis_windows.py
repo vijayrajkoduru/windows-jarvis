@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 
 _SIDE = r"(?:hand\s+)?(?:side|half|part|segment|corner)"
-_VERB = r"(?:keep|put|move|place|shift|snap|set|bring|give|push|send|take|get)"
+_VERB = r"(?:keep|put|move|drag|place|shift|snap|set|bring|give|push|send|take|get)"
 _DISPLAY = r"(?:screen|monitor|display)"
 # The first screen is the main one, with the taskbar's clock.
 _SCREEN_1 = rf"(?:the\s+|my\s+)?(?:first|1st|main|laptop)\s+{_DISPLAY}|{_DISPLAY}\s+(?:number\s+)?(?:1|one)"
@@ -131,20 +131,21 @@ def _name(m: re.Match) -> str:
     return next(name for name, _ in _SCREENS if m.groupdict().get(name))
 
 
-def on_screen(text: str) -> tuple[str, str]:
+def on_screen(text: str, sides: bool = True) -> tuple[str, str]:
     """`text` without the place it names at its end or its start, and that
     place: a screen (first, second, left_screen, right_screen,
-    browser_screen), a side (left, right), both ("second+left"), or ""."""
+    browser_screen), a side (left, right; not without `sides`), both
+    ("second+left"), or ""."""
     text, screen, side = text.strip(" .,!?"), "", ""
     for _ in range(3):
         if not screen and (m := _ON_SCREEN.search(text) or _ON_IT.search(text)):
             text, screen = text[: m.start()], _name(m)
-        elif not side and (m := _ON_SIDE.search(text)):
+        elif sides and not side and (m := _ON_SIDE.search(text)):
             text, side = text[: m.start()], (m["side"] or m["bare"]).lower()
         elif not screen and (m := _SCREEN_THEN.match(text)) and (m["open"] or _OPENS.match(m["what"])):
             text = m["what"] if _OPENS.match(m["what"]) else f"open {m['what']}"
             screen = _name(m)
-        elif not side and (m := _SIDE_THEN.match(text)) and (m["verb"] or _OPENS.match(m["what"])):
+        elif sides and not side and (m := _SIDE_THEN.match(text)) and (m["verb"] or _OPENS.match(m["what"])):
             text = m["what"] if _OPENS.match(m["what"]) else f"{m['verb']} {m['what']}"
             side = m["side"].lower()
         else:
@@ -171,8 +172,10 @@ def parse(text: str) -> tuple[str, str] | None:
     rest, place = on_screen(text)
     if place and not misheard and _IT.match(rest):
         return place, ""
-    if "+" in place and (m := _KEEP.match(rest)):  # "keep the browser on the left side of the second screen"
-        return place, "" if _THIS.match(m["what"]) else m["what"]
+    # "keep the browser on the left side of the second screen", "drag it to the laptop"
+    if ("+" in place or place in dict(_SCREENS)) and (m := _KEEP.match(rest)) and not re.search(r"\band\b", rest):
+        if not misheard or not _THIS.match(m["what"]):
+            return place, "" if _THIS.match(m["what"]) else m["what"]
     m = _CLOSE.match(text)
     if m:
         return None if _NOT_ONE_WINDOW.search(m["what"]) else ("close", m["what"])
@@ -332,6 +335,33 @@ class Desktop:
         if not self._attribute(hwnd, 9, r):
             self.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(r))
         return _box(r)
+
+    def by_screen(self) -> tuple[list[str], list[str] | None]:
+        """The programs with a window on the first screen and on the second
+        (None: there is none), front first."""
+        first, second = self.screen(0, "first"), self.screen(0, "second")
+        there: tuple[list[str], list[str]] = ([], [])
+        for h in self.windows():
+            if not self.user32.IsIconic(ctypes.c_void_p(h)):
+                there[self.monitor(h) != first].append(self.names(h)[1])
+        return there[0], there[1] if second else None
+
+    def browsers(self, title: str = "") -> list[int]:
+        """The browser windows whose tab in front has `title` in its name."""
+        names = ((h, *self.names(h)) for h in self.windows())
+        return [h for h, t, program in names if program.lower() in _BROWSERS and title.lower() in t.lower()]
+
+    def swap(self) -> bool:
+        """The window in front on each of two screens goes to the other one."""
+        first, second = self.screen(0, "first"), self.screen(0, "second")
+        fronts = {}
+        for h in self.windows():
+            if not self.user32.IsIconic(ctypes.c_void_p(h)):
+                fronts.setdefault(self.monitor(h), h)
+        if not second or not fronts:
+            return False
+        went = [self.place(h, "second" if work == first else "first") for work, h in fronts.items()]
+        return all(went)
 
     def describe(self) -> str:
         """The screens and what is open on each, for the model: it sees one

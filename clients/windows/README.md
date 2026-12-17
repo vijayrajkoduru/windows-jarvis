@@ -156,6 +156,18 @@ in the menu bar. It has no console window.
   English letters. Only when it is not found does the model look for it on the
   page. A new task takes the place of one
   that still runs.
+- **At once, without a model** (`jarvis/jarvis_controls.py`, next to the
+  others). On the YouTube video: "skip the ad", "pause the video", "play the
+  video", "next video", "full screen", "forward 30 seconds". The video's own
+  buttons are pressed through UI Automation, so the browser may be on either
+  screen and keeps no focus; that needs `pip install comtypes==1.4.13` in the
+  listener's Python, and without it those go to the model. Also "volume up",
+  "volume 40", "mute"; "VS Code left, browser right", "DaVinci on the laptop
+  and the browser on the HP", "swap the screens"; "what time is it", "battery",
+  "what is on my screens" (answered aloud with Windows' own voice); "close all
+  browsers", "show desktop", "take a screenshot", "lock the computer"; and "do
+  it again". Everyday ones work in Telugu too. When JARVIS asks something back,
+  the answer needs no "Jarvis" for 12 seconds.
 - **Telugu.** Whisper's English model hears the name; a second recogniser
   (`jarvis/jarvis_telugu.py`: a NeMo conformer, `model.int8.onnx`, in the
   folder `JARVIS_TELUGU_MODEL` names) writes the Telugu, also on this PC.
