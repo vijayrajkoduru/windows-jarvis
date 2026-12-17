@@ -168,6 +168,45 @@ in the menu bar. It has no console window.
   browsers", "show desktop", "take a screenshot", "lock the computer"; and "do
   it again". Everyday ones work in Telugu too. When JARVIS asks something back,
   the answer needs no "Jarvis" for 12 seconds.
+- **The sound waits.** When a song or a video plays, "Jarvis" pauses it, also
+  in the middle of a sentence; it plays on from the same place once JARVIS has
+  the whole request (`jarvis/jarvis_quiet.py`: Windows' own media control, and
+  mute for a program without one). "Pause the video" leaves it paused, and so
+  does asking for another video. The name is heard over the song by
+  `jarvis/jarvis_name.py` with a small network of our own (`jarvis_name.npz`)
+  on top of Google's speech embedding (Apache-2.0): put `melspectrogram.onnx`
+  (sha256 `ba2b0e0f...`) and `embedding_model.onnx` (`70d16429...`) from
+  openWakeWord's v0.5.1 release in a folder `name` next to the listener. The
+  listener's Python needs `winrt-runtime`, `winrt-Windows.Media.Control`,
+  `winrt-Windows.Foundation`, `winrt-Windows.Foundation.Collections` and
+  `winrt-Windows.Storage.Streams` 4.2.1 (4!10.0.28000.3231), `psutil==7.2.2`
+  and, with `--no-deps`, `pycaw==20260927`. Without the packages nothing is
+  paused; without the files the name is heard only after a silence.
+- **Every day, without a model** (the files are in `%LOCALAPPDATA%\JARVIS`,
+  on this PC only):
+  - *Reminders, timers, alarms* (`jarvis_diary.py`, `reminders.json`): "remind
+    me at 6 PM to call Anna", "every day at 9 PM", "set a timer for 10
+    minutes", "wake me up at 6", "what are my reminders", "cancel the timer";
+    also in Telugu. One that came due while the PC was off is told at the next
+    start. An alarm rings until something is said to JARVIS.
+  - *Notes and sums*: "note down buy onions", "read my notes", "what is 20
+    percent of 1500".
+  - *Dictation*: "type what I say" (or "start typing in Telugu") types each
+    sentence into the window in front, and only into that one, until "stop
+    typing". "New line" and "delete that" work; the name is not needed.
+  - *The user's own words and work modes* (`jarvis_habits.py`): "when I say
+    kitchen, open my channel"; "save this as editing mode", then "start editing
+    mode" puts the same windows in the same places.
+  - *Files* (`jarvis_files.py`): "open my latest video", "open the last
+    screenshot", "find the file budget 2026". Only documents, pictures, sound
+    and video are opened. `folders.json` names more folders.
+  - *The weather and the morning* (`jarvis_morning.py`): "my city is Guntur"
+    once, then "weather" or "good morning". Only the city's name is sent, to
+    open-meteo.com.
+  - *The video in front*: "close YouTube", "speed 1.5", "subtitles on", "play
+    it from the beginning".
+  - A Telugu question is answered in Telugu; aloud when `telugu-voice.json`
+    names a voice (`jarvis_voice.py`).
 - **Telugu.** Whisper's English model hears the name; a second recogniser
   (`jarvis/jarvis_telugu.py`: a NeMo conformer, `model.int8.onnx`, in the
   folder `JARVIS_TELUGU_MODEL` names) writes the Telugu, also on this PC.

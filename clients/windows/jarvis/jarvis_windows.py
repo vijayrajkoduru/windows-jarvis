@@ -209,6 +209,13 @@ def slot(place: str, work: tuple[int, int, int, int], now: tuple[int, int, int, 
     return (left, top, middle, bottom) if place == "left" else (middle, top, right, bottom)
 
 
+def _called(program: str) -> str:
+    """The name `open` and `find` know a program by."""
+    known = {"code": "VS Code", "explorer": "File Explorer", "resolve": "DaVinci Resolve", "windowsterminal": "Terminal",
+             "winword": "Word", "powerpnt": "PowerPoint"}  # fmt: skip
+    return "browser" if program.lower() in _BROWSERS else known.get(program.lower(), program)
+
+
 class _MonitorInfo(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("all", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
 
@@ -345,6 +352,26 @@ class Desktop:
             if not self.user32.IsIconic(ctypes.c_void_p(h)):
                 there[self.monitor(h) != first].append(self.names(h)[1])
         return there[0], there[1] if second else None
+
+    def layout(self) -> list[tuple[str, str]]:
+        """The windows that are seen now and their places, as `place` takes
+        them: the one over a whole screen, or the two halves."""
+        first, second = self.screen(0, "first"), self.screen(0, "second")
+        there: dict[tuple, dict[str, str]] = {}
+        for h in self.windows():
+            if self.user32.IsIconic(ctypes.c_void_p(h)):
+                continue
+            work, (x, _, right, _) = self.monitor(h), self.seen(h)
+            name = "first" if work == first else "second" if work == second else ""
+            on = there.setdefault(work, {})
+            if not name or name in on:  # behind a window over the whole screen
+                continue
+            middle = (work[0] + work[2]) // 2
+            side = "left" if right <= middle + 60 else "right" if x >= middle - 60 else ""
+            if not side and on:
+                continue
+            on.setdefault(f"{name}+{side}" if side else name, self.names(h)[1])
+        return [(_called(program), place) for on in there.values() for place, program in on.items()]
 
     def browsers(self, title: str = "") -> list[int]:
         """The browser windows whose tab in front has `title` in its name."""

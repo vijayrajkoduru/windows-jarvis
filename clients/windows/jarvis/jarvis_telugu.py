@@ -78,6 +78,7 @@ def tidy(text: str) -> str:
 _NAME = re.compile(
     r"^(?:(?:హే|హేయ్|హాయ్|హలో|ఓకే|ఓ)\s+)?(?:జా?|చా|గా)ర్(?:[వమనబ][ిీ](?:స్|సు|జ్|ష్)|(?:[వమనబ][ిీ]?(?:స్|స)?|స్)(?=\s|$))\s*"
 )
+_NAMED = re.compile(rf"(?:(?<=\s)|^){_NAME.pattern[1:]}")
 # What is left of the name when its start was not heard.
 _PIECE = re.compile(r"^(?:[జచసగ][^\s]{0,3}స్|జ్?యా?విస్|[జా]{0,2}వ[ిీ](?!\s+ఎస్)|విస్|స్|మ్)\s+")
 
@@ -86,6 +87,12 @@ def after_name(text: str) -> str | None:
     """What was said after "Jarvis"; None when the name is not at the start."""
     m = _NAME.match(text)
     return text[m.end() :] if m else None
+
+
+def from_name(text: str) -> str:
+    """`text` from "Jarvis" on, when it comes after the words of a song or a video."""
+    m = _NAMED.search(text)
+    return text[m.start() :] if m else text
 
 
 def without_name(text: str) -> str:
@@ -245,6 +252,21 @@ _QUICK = [
         ),
         (r"డెస్క్\s?టాప్\s*(?:చూపించు|చూపు)", "show desktop"),
         (rf"స్క్రీన్\s?షాట్\s*(?:తీ\S{{1,5}}|{_DO})?", "take a screenshot"),
+        (rf"యూ?ట్యూ?బ్\S{{0,2}}\s*(?:[ఛచ]ా?న[ెే]?ల్\S{{0,2}}\s*)?(?:క్లోజ్(?:{_DO})?|మూసె?\S{{1,4}})", "close YouTube"),
+        (r"(?:నేను\s*)?(?:చెప్పింది|చెప్పేది|చెప్తున్నది|మాట్లాడింది)\s*(?:టైప్\s*(?:చ\S{1,5})?|రాయి|రాయు)", "type in Telugu"),
+        (r"తెలుగు\s?లో\s*(?:టైపింగ్|టైప్|రాయి|రాయు)(?:\s*(?:చ\S{1,5}|స్టార్ట్(?:\s*చ\S{1,5})?))?", "type in Telugu"),
+        (r"(?:టైపింగ్|టైప్)\s*(?:ఆపు|ఆపెయ్|స్టాప్|చాలు)", "stop typing"),
+        (r"(?:నా\s*)?రిమైండర్\S{0,2}\s*(?:ఏంటి|ఏమిటి|చెప్పు|చూపించు)", "what are my reminders"),
+        (r"(?:ఈ\s*రోజు\s*)?వాతావరణం\s*(?:ఎలా\s*(?:ఉంది)?|చెప్పు)", "what is the weather"),
+        (r"(?:గుడ్\s*మార్నింగ్|శుభోదయం)", "good morning"),
+        (rf"(?:ఒక\s*)?(?:మంచి\s*)?(?:తెలుగు\s*)?పాటలు?\s*(?:పెట్టు|ప్లే(?:{_DO})?|వినిపించు)", "play Telugu songs"),
+        *(
+            (
+                rf"(?:ఫైల్\s*ఎ\S+\s*(?:లో\s*)?)?{folder}\s*(?:ఫోల్డర్\s*)?(?:లో(?:కి)?\s*వెళ్\S{{1,4}}|(?:{_OPENED})(?:{_DO})?|చూపించు|తెరువు)",
+                f"open {name}",
+            )
+            for folder, name in ((r"డాక్యుమెంట్స?్?", "Documents"), (r"డౌన్\s?లోడ్స?్?", "Downloads"), (r"పిక్చర్స్", "Pictures"))
+        ),
     )
 ]
 _START_MENU = re.compile(r"^స్టార్ట్\s*మ[ిీెే]న\S{0,4}\s+")

@@ -86,7 +86,21 @@ _ADDRESS = re.compile(
     r"^(?:https?://)?(?:[a-z0-9-]+\.)+(?:com|in|org|net|io|ai|dev|co|gov|edu)(?:/\S*)?$", re.IGNORECASE
 )
 
+# The user's own folders: `open` knows them by name.
+_FOLDER = re.compile(
+    r"^(?:(?:in|on)\s+(?:the\s+|my\s+)?file\s+explorer[\s,]+)?(?:open|go\s+to|show(?:\s+me)?)\s+(?:the\s+|my\s+)?"
+    r"(?P<folder>documents?|downloads?|pictures|videos|music|desktop(?=\s+folder))(?:\s+folder)?(?:\s+(?:in|on|from)\s+(?:the\s+|my\s+)?file\s+explorer)?$",
+    re.IGNORECASE,
+)
+_SONGS = re.compile(r"\w{3,}\s+(?:songs?|music|bhajans?)$", re.IGNORECASE)  # "play Telugu songs"
+
 log = logging.getLogger("jarvis")
+
+
+_APP = re.compile(
+    r"^(?:the\s+|my\s+|their\s+|a\s+)?(?P<app>browser|chrome|edge|notepad|calculator|file\s+explorer|vs\s+code|word|excel|powerpoint|settings|terminal|whatsapp|spotify)(?:\s+(?:app|window))?$",
+    re.IGNORECASE,
+)
 
 
 class Names:
@@ -119,6 +133,14 @@ class Names:
                 if rx.search(text):
                     return name, rx.sub(" ", text)
         return "", text
+
+    def app(self, text: str) -> str:
+        """The app that `text` names, one of the user's or an everyday one; or ""."""
+        for name, _, opens in self.known:
+            if opens and "://" not in opens and name.lower() in text.lower():
+                return name
+        m = _APP.match(text)
+        return m["app"] if m else ""
 
     def page(self, text: str) -> str:
         """The page of the name that `text` is, or ""."""
@@ -180,7 +202,7 @@ def video(cmd: str, names: Names) -> Play | None:
     what = " ".join(f"{earlier} {what}".split())
     if not what and not (channel or a_video):
         return None  # "play"
-    return Play(what, channel, bool(a_video or channel or tube or searched), full)
+    return Play(what, channel, bool(a_video or channel or tube or searched or _SONGS.search(what)), full)
 
 
 def full_screen(cmd: str) -> bool | None:
@@ -218,6 +240,9 @@ def opens(cmd: str, names: Names) -> str | None:
             return None
         page = names.page(name) if name else names.channel()
         return f"open {page}" if page else None
+    if m := _FOLDER.match(text):
+        name = m["folder"].capitalize()
+        return f"open {name}s" if name in ("Document", "Download") else f"open {name}"
     go = _GO.match(text)
     if go:
         to = go[1].strip(" .,")

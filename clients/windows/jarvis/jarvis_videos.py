@@ -180,6 +180,45 @@ def run_together(said: str, title: str) -> float:
     return best if len(want) > 4 else 0.0
 
 
+# Said clearly and not in a title, the dish is another one.
+_DISHES = re.compile(
+    r"biri?yani|pulao|pulav|tikka|pickle|dosa|idli|sambar|paneer|prawn|noodles|rice|బిర్యానీ|పులావ్|దోస|ఇడ్లీ|సాంబార్|పచ్చడి", re.I
+)
+_FILLER = _SMALL | frozenset(
+    "me tell when with for from part area at this that then please telugu kitchen channel song".split()
+)
+
+
+def _by_word(said: str, title: str) -> float:
+    """How well each word of `said` is somewhere in the title, 0 to 1."""
+
+    def words(text: str) -> list[str]:
+        found = re.findall(r"[^\W_][^\s|,.!?:()\[\]#&]*", text.lower())
+        return [w for w in found if w not in _FILLER and len(sound(w)) > 1]
+
+    def same(a: str, b: str) -> float:
+        by_sound = _ratio(sound(a), sound(b))
+        return (by_sound + _ratio(a, b)) / 2 if a.isascii() == b.isascii() else by_sound
+
+    mine, have = words(said), words(title)
+    if not mine or not have or any(_DISHES.search(w) and max(same(w, h) for h in have) < 0.75 for w in mine):
+        return 0.0
+    return sum(max(same(w, h) for h in have) for w in mine) / len(mine)
+
+
+def guess(said: str, videos: list[Video]) -> Video | None:
+    """For words that were heard badly ("web browser, chicken, file"): the one
+    title that is clearly nearer than every other, by two measures together."""
+    marks = []
+    for i, v in enumerate(videos):
+        word = _by_word(said, v.title)
+        marks.append((run_together(said, v.title) + word if word else 0.0, -i))
+    marks.sort(reverse=True)
+    if not marks or marks[0][0] < 1.25 or (len(marks) > 1 and marks[0][0] - marks[1][0] < 0.2):
+        return None
+    return videos[-marks[0][1]]
+
+
 class Finder:
     def __init__(self, fetch=fetch):
         self.fetch = fetch
@@ -222,11 +261,8 @@ class Finder:
                 dish = [v for v in mine if alike(_IN_TELUGU.get(word, ""), v.title) >= 0.9]
                 if dish:
                     return dish[0]
-            # Heard so badly that the words are cut elsewhere: only when one
-            # title is clearly nearer than every other.
-            near_by = sorted(((run_together(what, v.title), -i) for i, v in enumerate(mine)), reverse=True)
-            if near_by and near_by[0][0] >= 0.6 and (len(near_by) == 1 or near_by[0][0] - near_by[1][0] >= 0.15):
-                return mine[-near_by[0][1]]
+            if one := guess(what, mine):
+                return one
         if not search:
             return None
         found = self.fetch(SEARCH + quote_plus(f"{name} {what}".strip()))

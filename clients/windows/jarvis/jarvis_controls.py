@@ -24,21 +24,28 @@ _THE = r"(?:the\s+|this\s+|that\s+|my\s+)*"
 _MEDIA = r"(?:videos?|songs?|music|movie)"
 _VOLUME = r"(?:volume|sound)"
 _SCREENS = r"(?:screens?|streets?|monitors?|displays?)"  # "streets": as Whisper hears it
+_HERE = r"(?:\s+(?:in|on|of)\s+(?:the\s+|my\s+)?(?:laptop|computer|pc|system|video))?"
+_YOUTUBE = r"you\s?tube(?:\s+(?:channel|page|site|videos?|song))*"
 # What is asked for, whole sentences only: anything longer is for the model.
 _ASKED = [
     (action, re.compile(rf"^(?:{rx})$", re.IGNORECASE))
     for action, rx in (
-        ("skip", rf"(?:skip|keep|escape|skipped)\s+{_THE}(?:ads?|add|at|adverts?|advertisements?)|skip(?:\s+(?:it|that|this))?"),
-        ("pause", rf"(?:pause|pass|stop|hold)\s+{_THE}{_MEDIA}|pause(?:\s+it)?"),
+        ("skip", rf"(?:skip|keep|escape|skipped)\s+{_THE}(?:ads?|add|at|hand|adverts?|advertisements?)|skip(?:\s+(?:it|that|this))?"),
+        ("pause", rf"(?:pause|pass|stop|hold)\s+{_THE}(?:{_MEDIA}|{_YOUTUBE})|pause(?:\s+it)?"),
+        ("close_tab", rf"close\s+{_THE}{_YOUTUBE}"),
+        ("again", rf"(?:start|play)\s+(?:it\s+|{_THE}{_MEDIA}\s+)?(?:from\s+the\s+(?:beginning|start)|over)|(?:replay|restart)(?:\s+(?:it|{_THE}{_MEDIA}))?|(?:go\s+)?(?:back\s+)?to\s+the\s+(?:beginning|start)"),
+        ("words_on", r"(?:turn\s+on\s+|switch\s+on\s+|show\s+|put\s+)(?:me\s+)?(?:the\s+)?(?:sub\s?titles?|captions?)(?:\s+on)?|(?:sub\s?titles?|captions?)(?:\s+on)?"),
+        ("words_off", r"(?:turn\s+off\s+|switch\s+off\s+|hide\s+|remove\s+|no\s+)(?:the\s+)?(?:sub\s?titles?|captions?)|(?:sub\s?titles?|captions?)\s+off"),
+        ("speed", r"(?:set\s+|make\s+|put\s+|change\s+)?(?:the\s+)?(?:video\s+|play(?:back)?\s+)?speed\s+(?:to\s+|at\s+)?(?P<speed>[0-2](?:[.\s]\d{1,2})?)\s*x?|(?P<normal>normal\s+speed|speed\s+normal)"),
         ("play", rf"(?:play|resume|continue|start)\s+(?:the|this|that|my)\s+{_MEDIA}|resume|continue(?:\s+playing)?|play"),
         ("next", rf"(?:play\s+|go\s+to\s+|open\s+)?{_THE}next\s+{_MEDIA}"),
         ("ahead", r"(?:fast|skip)\s+(?:forward|ahead)|(?:go\s+|skip\s+|move\s+|fast\s+)*(?:forward|ahead)\s+(?:by\s+)?(?P<ahead>\d{1,3})\s*(?:seconds?|secs?)"),
         ("behind", r"rewind|skip\s+back|(?:go\s+|skip\s+|move\s+)*(?:back|backward|rewind)\s+(?:by\s+)?(?P<behind>\d{1,3})\s*(?:seconds?|secs?)"),
-        ("set", rf"(?:set\s+|make\s+|put\s+|turn\s+)?{_THE}{_VOLUME}\s+(?:to\s+|at\s+)?(?P<set>\d{{1,3}})\s*(?:%|percent)?"),
-        ("up", rf"(?:turn\s+)?{_THE}{_VOLUME}\s+up|turn\s+up\s+{_THE}{_VOLUME}|(?:increase|raise)\s+{_THE}{_VOLUME}|(?:make\s+it\s+)?louder|more\s+{_VOLUME}"),
-        ("down", rf"(?:turn\s+)?{_THE}{_VOLUME}\s+down|turn\s+down\s+{_THE}{_VOLUME}|(?:decrease|reduce|lower)\s+{_THE}{_VOLUME}|(?:make\s+it\s+)?(?:quieter|softer)|less\s+{_VOLUME}"),
+        ("set", rf"(?:(?:set|make|put|turn|keep|increase|raise|decrease|reduce|lower)\s+)?{_THE}{_VOLUME}{_HERE}\s+(?:up\s+|down\s+)?(?:to\s+|at\s+)?(?P<set>\d{{1,3}})\s*(?:%|percent)?"),
+        ("up", rf"(?:turn\s+)?{_THE}{_VOLUME}\s+up|turn\s+up\s+{_THE}{_VOLUME}|(?:increase|raise)\s+{_THE}{_VOLUME}{_HERE}|(?:make\s+it\s+)?louder|more\s+{_VOLUME}"),
+        ("down", rf"(?:turn\s+)?{_THE}{_VOLUME}\s+down|turn\s+down\s+{_THE}{_VOLUME}|(?:decrease|reduce|lower)\s+{_THE}{_VOLUME}{_HERE}|(?:make\s+it\s+)?(?:quieter|softer)|less\s+{_VOLUME}"),
         ("mute", rf"(?:un)?mute(?:\s+(?:it|{_THE}(?:{_VOLUME}|{_MEDIA}|computer|laptop)))?"),
-        ("time", r"(?:what(?:'s|\s+is)?\s+)?(?:the\s+)?time(?:\s+(?:is\s+it|now|is\s+it\s+now))?|tell\s+me\s+the\s+time|what\s+time\s+(?:is\s+it|it\s+is)(?:\s+now)?"),
+        ("time", r"(?:what(?:'s|\s+is)?\s+)?(?:the\s+|your\s+)?time(?:\s+(?:is\s+it|now|is\s+it\s+now))?|tell\s+me\s+the\s+time|what\s+time\s+(?:is\s+it|it\s+is)(?:\s+now)?"),
         ("date", r"(?:what(?:'s|\s+is)?\s+)?(?:the\s+|today'?s?\s+)?date(?:\s+(?:today|is\s+it))?|what\s+day\s+(?:is\s+it|is\s+today|it\s+is)(?:\s+today)?"),
         ("battery", r"(?:how\s+much\s+|what(?:'s|\s+is)?\s+)?(?:the\s+|my\s+)?battery(?:\s+(?:level|percentage|is\s+left|left|is\s+there|status))*"),
         ("screens", rf"how\s+many\s+{_SCREENS}(?:\s+.{{0,25}})?|what(?:'s|\s+is)\s+(?:open\s+)?on\s+(?:my|the|both)\s+{_SCREENS}|(?:what\s+are\s+)?(?:the\s+|my\s+)?{_SCREENS}\s+names?"),
@@ -50,7 +57,9 @@ _ASKED = [
         ("help", r"(?:what\s+can\s+you\s+do|what\s+can\s+i\s+say|help(?:\s+me)?)"),
     )
 ]  # fmt: skip
-VIDEO = ("skip", "pause", "play", "next", "ahead", "behind")
+VIDEO = ("skip", "pause", "play", "next", "ahead", "behind", "words_on", "words_off", "again", "speed", "close_tab")
+# The page's own keys for what has no button, once it is in front.
+KEYS = {"ahead": "press l", "behind": "press j", "again": "press 0", "close_tab": "press ctrl+w"}
 _POLITE = re.compile(r"^(?:please\s+|can you\s+|could you\s+|now\s+|just\s+)+|\s+please$", re.IGNORECASE)
 _NAMED = r"(?:(?:keep|put|open|move|show)\s+)?(?:the\s+|my\s+)?(?P<{}>[\w .'&+-]{{2,30}}?)"
 _AT = r"\s+(?:(?:on|in|to|at)\s+)?(?:the\s+)?{}(?:\s+(?:hand\s+)?(?:side|half|(?P<{}>(?:side\s+)?(?:screen|monitor))))?"
@@ -69,7 +78,7 @@ _TWO = [
 ]
 _VERB = re.compile(r"^(?:(?:keep|put|open|move|show|drag)\s+)?(?:the\s+|my\s+)?", re.IGNORECASE)
 _NO_NAME = re.compile(r"^(?:it|this|that|them|me)$|\b(?:play|search|type|write|click)\b", re.IGNORECASE)
-HELP = 'Say: play a video, skip the ad, volume up, "VS Code left, browser right", use the second screen, stop'
+HELP = "Say: play a video, remind me at 6 PM, type what I say, start editing mode, good morning, volume up, stop"
 _FRIENDLY = {
     "msedge": "Edge", "code": "VS Code", "explorer": "File Explorer", "windowsterminal": "Terminal", "resolve": "DaVinci Resolve",
     "chrome": "Chrome", "winword": "Word", "excel": "Excel", "powerpnt": "PowerPoint", "applicationframehost": "a Windows app",
@@ -81,6 +90,8 @@ def asked(text: str) -> tuple[str, int] | None:
     text = " ".join(_POLITE.sub("", text.strip().strip(" .,!?")).split())
     for action, rx in _ASKED:
         m = rx.match(text)
+        if m and action == "speed":  # in hundredths
+            return action, 100 if m["normal"] else round(float(m["speed"].replace(" ", ".")) * 100)
         if m:
             return action, int(m.groupdict().get(action) or 0)
     return None
@@ -109,6 +120,14 @@ def friendly(program: str) -> str:
     return _FRIENDLY.get(program.lower(), program[:1].upper() + program[1:])
 
 
+def battery() -> tuple[int, bool] | None:
+    """(percent, charging?), or None without one."""
+    state = (ctypes.c_ubyte * 12)()  # SYSTEM_POWER_STATUS: on mains, flags, percent, ...
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(state)) or state[2] > 100:
+        return None
+    return state[2], state[0] == 1 and state[2] < 100
+
+
 def answer(what: str, desktop) -> str:
     """One short sentence for a small question."""
     now = datetime.now()
@@ -117,12 +136,10 @@ def answer(what: str, desktop) -> str:
     if what == "date":
         return f"Today is {now:%A}, {now.day} {now:%B %Y}"
     if what == "battery":
-        state = (ctypes.c_ubyte * 12)()  # SYSTEM_POWER_STATUS: on mains, flags, percent, ...
-        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(state)) or state[2] > 100:
+        power = battery()
+        if power is None:
             return "I cannot see a battery"
-        return f"The battery is at {state[2]} percent" + (
-            ", and it is charging" if state[0] == 1 and state[2] < 100 else ""
-        )
+        return f"The battery is at {power[0]} percent" + (", and it is charging" if power[1] else "")
     first, second = desktop.by_screen()
     if second is None:
         return f"You have one screen. On it: {_list(first)}"
@@ -131,6 +148,15 @@ def answer(what: str, desktop) -> str:
 
 def _list(programs: list[str]) -> str:
     return ", ".join(dict.fromkeys(map(friendly, programs))) or "nothing open"
+
+
+def speed(hundredths: int) -> None:
+    """YouTube's keys for it, for the page in front: each is a quarter step.
+    Down to the slowest first, because how fast it plays now is not known."""
+    for code, times in ((0xBC, 8), (0xBE, round(min(hundredths, 200) / 25) - 1)):  # Shift with < and >
+        for _ in range(times):
+            key(0x10, code)
+            time.sleep(0.05)
 
 
 def key(*codes: int, times: int = 1) -> None:
@@ -180,7 +206,15 @@ class Player:
 
     def press(self, element) -> None:
         pattern = element.GetCurrentPattern(10000)
-        pattern.QueryInterface(self.api.IUIAutomationInvokePattern).Invoke()
+        if pattern:
+            pattern.QueryInterface(self.api.IUIAutomationInvokePattern).Invoke()
+        else:  # a button that stays pressed
+            element.GetCurrentPattern(10015).QueryInterface(self.api.IUIAutomationTogglePattern).Toggle()
+
+    def is_on(self, element) -> bool | None:
+        """Of a button that stays pressed; None: it does not say."""
+        pattern = element.GetCurrentPattern(10015)
+        return pattern.QueryInterface(self.api.IUIAutomationTogglePattern).CurrentToggleState == 1 if pattern else None
 
 
 def wanted(action: str, cls: str, name: str) -> bool:
@@ -191,7 +225,8 @@ def wanted(action: str, cls: str, name: str) -> bool:
             "skip ad",
             "skip ads",
         )
-    return f"ytp-{'next' if action == 'next' else 'play'}-button" in names
+    which = {"next": "next", "words_on": "subtitles", "words_off": "subtitles"}.get(action, "play")
+    return f"ytp-{which}-button" in names
 
 
 def video(action: str, player, hwnds: list[int], go_on, wait: float) -> str:
@@ -207,6 +242,8 @@ def video(action: str, player, hwnds: list[int], go_on, wait: float) -> str:
                     if action == "pause" and not name.lower().startswith("pause") and name:
                         return "already"
                     if action == "play" and name.lower().startswith("pause"):
+                        return "already"
+                    if action.startswith("words_") and player.is_on(element) is (action == "words_on"):
                         return "already"
                     player.press(element)
                     return "done"

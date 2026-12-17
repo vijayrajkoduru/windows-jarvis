@@ -15,6 +15,7 @@ spec = importlib.util.spec_from_file_location("jarvis_ears", PATH)
 ears = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ears)
 win = ears.jarvis_windows
+quiets, names_heard, np = ears.jarvis_quiet, ears.jarvis_name, ears.np
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +23,10 @@ def nothing_of_this_pc(tmp_path, monkeypatch):
     """Not the names and the screen of whoever runs the tests."""
     monkeypatch.setattr(ears, "SCREEN_FILE", tmp_path / "screen.txt")
     monkeypatch.setattr(ears, "NAMES_FILE", tmp_path / "no-names.json")
+    monkeypatch.setattr(ears, "HOME", tmp_path)
+    monkeypatch.setattr(ears, "app_link", lambda: None)
+    monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: True)
+    monkeypatch.setattr(ears.jarvis_files, "own_folders", lambda: [])
 
 
 class FakeSign(ears.NoSign):
@@ -338,6 +343,16 @@ def test_a_window_command_runs_here_and_a_closed_window_goes_to_the_model(monkey
     assert hear(monkeypatch, "Jarvis, maximize this")[:2] == (["error"], [])
 
 
+def test_an_app_that_is_not_open_is_opened_at_its_place(monkeypatch, screens):
+    for find in ("find", "find_to_close"):
+        monkeypatch.setattr(screens, find, lambda self, what: None, raising=False)
+    opened = []
+    monkeypatch.setattr(ears.Jarvis, "to_screen", lambda self, cmd, screen, go_on: opened.append((cmd, screen)))
+    for said in ("keep the browser on the right side", "put Excel in the second screen", "close Excel"):
+        assert hear(monkeypatch, f"Jarvis, {said}", reply=DONE)[1], said
+    assert opened == [("open browser", "right"), ("open Excel", "second")]
+
+
 def test_a_busy_app_says_how_to_stop_it(monkeypatch):
     for task in ("open Chrome", "open Notepad and type hello"):
         seen = hear(monkeypatch, f"Jarvis, {task}", reply={"error": "busy, stop the active task first"})[2]
@@ -348,6 +363,29 @@ def test_stop_and_a_closed_app_are_shown(monkeypatch):
     assert hear(monkeypatch, "Jarvis, stop.")[:2] == (["stopped"], [("stop", None)])
     for reply in (FileNotFoundError(), ConnectionRefusedError(), {"offline": True}, {"error": "x"}):
         assert hear(monkeypatch, "Jarvis, open Chrome", reply=reply)[0] == ["error"]
+
+
+def test_a_closed_app_is_opened_for_a_request(monkeypatch):
+    opened, sent = [], []
+
+    def control(op, **args):
+        if not opened:
+            raise FileNotFoundError
+        sent.append(args["text"])
+        return {"offline": True} if len(sent) < 3 else DONE
+
+    monkeypatch.setattr(ears, "app_link", lambda: "JARVIS.lnk")
+    monkeypatch.setattr(ears.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(ears.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    monkeypatch.setattr(ears, "control", control)
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu())
+    jarvis.ask_app("stop", "", "")
+    assert opened == [], "not to stop something"
+    jarvis.ask_app("task", "open Word", "open Word")
+    assert opened == ["JARVIS.lnk"] and sent == ["open Word"] * 3
+    assert jarvis.sign.seen[-2:] == [("thinking", "Opening JARVIS first\u2026"), ("sent", "On it: open Word")]
 
 
 def test_a_silent_speech_server_is_shown(monkeypatch):
@@ -910,7 +948,7 @@ te = ears.jarvis_telugu
         # For the model: a name it does not know, more steps, a question, nothing named to close.
         ("టాలీ ఓపెన్ చేయి", None),
         ("నోట్ ప్యాడ్ ఓపెన్ చేసి హలో అని టైప్ చేయి", None),
-        ("ఈ రోజు వాతావరణం ఎలా ఉంది", None),
+        ("ఈ రోజు క్రికెట్ మ్యాచ్ ఎవరు గెలిచారు ఎలా ఉంది", None),
         ("వీడియో ఎడిట్ చేసి పంపు", None),
         ("ఇది మూసెయ్", None),
         ("యూట్యూబ్ లో చేపల కూర వెతుకు", None),
@@ -951,7 +989,7 @@ def test_the_telugu_recogniser_hears_a_name_whisper_missed(monkeypatch):
 
 
 def test_other_telugu_goes_to_the_model_as_it_was_said(monkeypatch, names):
-    said = "ఈ రోజు వాతావరణం ఎలా ఉంది"
+    said = "ఈ రోజు క్రికెట్ మ్యాచ్ ఎవరు గెలిచారు ఎలా ఉంది"
     _, sent, seen = hear(monkeypatch, "Jarvis, Iroju Vata or Melandi.", telugu=[f"జార్విస్ {said}"], sure=0.5)
     text = sent[0][1]
     assert text.startswith(f"{said}\n") and "Iroju Vata or Melandi" in text and "Anna Bakes" in text
@@ -1213,3 +1251,624 @@ def test_its_own_voice_is_not_listened_to(monkeypatch):
 def test_quick_requests_in_telugu(said, done):
     assert ears.jarvis_telugu.command(said) == done
     assert done == "stop" or controls.asked(done)
+
+
+# The sound waits while the user speaks.
+
+
+class Sound:
+    """Windows' players and programs: a browser's video, and a program that only can be muted."""
+
+    def __init__(self):
+        self.on, self.loud, self.silent = {"video": True, "old": False}, {"resolve": True, "video": False}, set()
+        self.did = []
+
+    def playing(self):
+        return [p for p, on in self.on.items() if on]
+
+    def plays(self, player):
+        return self.on[player]
+
+    def pause(self, player):
+        self.on[player] = False
+        self.did.append(f"pause {player}")
+        return True
+
+    def play(self, player):
+        self.on[player] = True
+        self.did.append(f"play {player}")
+        return True
+
+    def programs(self):
+        return [(p, p) for p in self.loud]
+
+    def heard(self, program):
+        return self.loud[program]
+
+    def muted(self, program):
+        return program in self.silent
+
+    def mute(self, program, on):
+        self.did.append(f"{'mute' if on else 'unmute'} {program}")
+        self.silent = self.silent | {program} if on else self.silent - {program}
+
+
+def until(what, seconds=3.0):
+    end = ears.time.monotonic() + seconds
+    while not what() and ears.time.monotonic() < end:
+        ears.time.sleep(0.005)
+    return what()
+
+
+@pytest.fixture
+def quiet(tmp_path):
+    sound = Sound()
+    q = quiets.Quiet(tmp_path / "muted.json", lambda: sound)
+    q.start()
+    assert until(lambda: q.ready)
+    return q, sound
+
+
+def test_a_video_waits_and_plays_again(quiet):
+    q, sound = quiet
+    q.hold(5)
+    assert until(lambda: "mute resolve" in sound.did)
+    assert sound.did == ["pause video", "mute resolve"] and q.paused and q.note.exists()
+    q.release()
+    assert until(lambda: "play video" in sound.did)
+    assert sound.on == {"video": True, "old": False} and not sound.silent and not q.note.exists()
+
+
+def test_what_the_user_paused_stays_paused(quiet):
+    q, sound = quiet
+    q.hold(5)
+    assert until(lambda: "mute resolve" in sound.did)
+    q.release(play=False)
+    assert until(lambda: not q.paused)
+    assert not sound.on["video"] and not sound.silent
+
+
+def test_the_sound_comes_back_when_nobody_asks_for_it(quiet):
+    q, sound = quiet
+    q.hold(0.3)
+    assert until(lambda: "play video" in sound.did) and not sound.silent
+
+
+def test_what_a_power_cut_left_muted_gets_its_sound_back(tmp_path):
+    sound = Sound()
+    sound.silent = {"resolve"}
+    (tmp_path / "muted.json").write_text('["resolve", "gone"]', encoding="utf-8")
+    quiets.Quiet(tmp_path / "muted.json", lambda: sound).start()
+    assert until(lambda: not sound.silent)
+    assert until(lambda: (tmp_path / "muted.json").read_text(encoding="utf-8") == '["gone"]')
+
+
+def test_without_the_packages_nothing_is_paused(tmp_path):
+    def missing():
+        raise ImportError("winrt")
+
+    q = quiets.Quiet(tmp_path / "muted.json", missing)
+    q.start()
+    q.hold(5)
+    q.release()
+    assert not q.paused
+
+
+class Held:
+    """In place of Quiet: what it was told."""
+
+    def __init__(self, paused=True):
+        self.paused, self.held, self.told = paused, False, []
+
+    def hold(self, seconds):
+        self.held = True
+        self.told.append("hold")
+
+    def release(self, play=True):
+        if self.held:
+            self.told.append("play again" if play else "stay paused")
+        self.held = False
+
+
+def speak(monkeypatch, *stretches, tasks=(), telugu=(), paused=True):
+    """Each (text, name heard in it?) through the listener; what the sound was told, and the requests."""
+    sent = []
+
+    def control(op, **args):
+        sent.append((op, args.get("text")))
+        return {"value": list(tasks)} if op == "tasks" else {"value": "ok"}
+
+    monkeypatch.setattr(ears, "control", control)
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    quiet = Held(paused)
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(*telugu), quiet=quiet)
+    monkeypatch.setattr(jarvis, "play_video", lambda *args: sent.append(("video", args[0].what)))
+    for text, called in stretches:
+        monkeypatch.setattr(ears, "transcribe", lambda pcm, text=text: (text, 0.9))
+        if called:
+            jarvis.called(1)
+            jarvis.name_at = 0  # the listener is there
+        jarvis.take(None, ears.time.monotonic(), called)
+    return quiet.told, [s for s in sent if s[0] != "tasks"]
+
+
+def test_the_sound_waits_for_the_whole_request(monkeypatch):
+    assert speak(monkeypatch, ("Jarvis, open Notepad.", True)) == (
+        ["hold", "play again"],
+        [("run_task", "open Notepad")],
+    )
+    told, sent = speak(monkeypatch, ("Jarvis.", True), ("open Notepad.", False))
+    assert told == ["hold", "hold", "play again"] and sent == [("run_task", "open Notepad")]
+
+
+def test_the_words_of_the_song_before_the_name_are_left_out(monkeypatch):
+    text = "and add the onions now Jarvis, open Notepad."
+    assert speak(monkeypatch, (text, True))[1] == [("run_task", "open Notepad")]
+    assert speak(monkeypatch, (text, False)) == ([], [])  # the name was not heard: somebody talks about him
+
+
+def test_a_wrong_alarm_only_lets_the_sound_go_on(monkeypatch):
+    assert speak(monkeypatch, ("the service is good", True)) == (["hold", "play again"], [])
+
+
+@pytest.mark.parametrize(
+    ("said", "told"),
+    [("Jarvis, pause the video.", "stay paused"), ("Jarvis, play the video.", "play again")],
+)
+def test_pause_and_play_are_about_what_waits(monkeypatch, said, told):
+    assert speak(monkeypatch, (said, True)) == (["hold", told], [])
+
+
+def test_another_video_takes_the_place_of_the_one_that_waits(monkeypatch):
+    assert speak(monkeypatch, ("Jarvis, play the fish curry video.", True)) == (
+        ["hold", "stay paused"],
+        [("video", "fish curry")],
+    )
+
+
+def test_stop_means_the_song_when_jarvis_does_nothing(monkeypatch):
+    assert speak(monkeypatch, ("Jarvis, stop.", True)) == (["hold", "stay paused"], [("stop", None)])
+    running = [{"state": "active"}]
+    assert speak(monkeypatch, ("Jarvis, stop.", True), tasks=running)[0] == ["hold", "play again"]
+
+
+def blocks_of(*parts):
+    """Blocks of sound: (seconds, loudness) each, then the microphone goes."""
+    q, rng = ears.queue.Queue(), np.random.default_rng(0)
+    for seconds, loud in parts:
+        for _ in range(round(seconds / ears.BLOCK_S)):
+            q.put(rng.normal(0, loud, 480).astype(np.int16))
+    return q
+
+
+def followed(monkeypatch, blocks, name_at=0, spots=True):
+    """The (seconds, name heard?) of each stretch handed on."""
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
+    taken = []
+    monkeypatch.setattr(jarvis, "take", lambda pcm, began, called: taken.append((round(len(pcm) / 16000, 1), called)))
+    jarvis.name_at = round(name_at / ears.BLOCK_S)
+    get = blocks.get
+    monkeypatch.setattr(blocks, "get", lambda timeout: get(block=False))
+    with pytest.raises(ears.queue.Empty):
+        ears.follow(jarvis, ears.Cutter(), blocks, 16000, spots)
+    return taken
+
+
+def test_the_request_begins_at_the_name_however_long_the_song_plays(monkeypatch):
+    # 20 s of song, the name at 20 s, the song stops, 2 s of request
+    taken = followed(monkeypatch, blocks_of((1, 5), (20, 3000), (2, 3000), (2, 5)), name_at=21)
+    assert taken == [(pytest.approx(3.5, abs=0.2), True)]  # not the 15 s of song before
+
+
+def test_a_song_alone_is_not_made_out(monkeypatch):
+    song = ((1, 5), (16, 3000), (2, 5))
+    assert 15.0 not in [t for t, _ in followed(monkeypatch, blocks_of(*song))]
+    assert 15.0 in [t for t, _ in followed(monkeypatch, blocks_of(*song), spots=False)]
+
+
+def test_a_sentence_without_the_early_name_is_still_heard(monkeypatch):
+    assert followed(monkeypatch, blocks_of((1, 5), (2, 3000), (2, 5))) == [(pytest.approx(2.6, abs=0.2), False)]
+
+
+def test_the_microphone_is_made_even_without_jumps():
+    even, t = names_heard.Even(44100), np.arange(44100) / 44100
+    x = (8000 * np.sin(2 * np.pi * 300 * t)).astype(np.int16)
+    out = np.concatenate([even.feed(x[i : i + 1323]) for i in range(0, len(x) - 1322, 1323)])
+    want = 8000 * np.sin(2 * np.pi * 300 * np.arange(len(out)) / 16000)
+    shift = min(range(-4, 5), key=lambda k: np.abs(np.roll(out, k)[50:-50] - want[50:-50]).max())
+    assert abs(len(out) - 16000 * (len(x) // 1323 * 1323) / 44100) <= 2
+    assert np.abs(np.roll(out, shift)[50:-50] - want[50:-50]).max() < 900
+
+
+# Reminders, notes, the user's own words and modes, files, the weather, dictation.
+diary, habits = ears.jarvis_diary, ears.jarvis_habits
+datetime, timedelta = diary.datetime, diary.timedelta
+NOW = datetime(2026, 12, 17, 18, 0)  # a Thursday
+
+
+def at(hour, minute=0, day=17):
+    return datetime(2026, 12, day, hour, minute)
+
+
+@pytest.mark.parametrize(
+    "said, due",
+    [
+        ("remind me at 6:30 PM to call Anna", (at(18, 30), "call Anna", "reminder", False)),
+        ("remind me to call Anna tomorrow at 10", (at(10, day=18), "call Anna", "reminder", False)),
+        ("remind me in an hour and a half to eat", (at(19, 30), "eat", "reminder", False)),
+        ("remind me to pay 500 rupees at 7 PM", (at(19), "pay 500 rupees", "reminder", False)),
+        ("remind me every day at 9 PM to upload the video", (at(21), "upload the video", "reminder", True)),
+        ("remind me on Monday at 9 AM to pay the rent", (at(9, day=21), "pay the rent", "reminder", False)),
+        ("set a timer for 10 minutes", (at(18, 10), "", "timer", False)),
+        ("set a 10 minute timer", (at(18, 10), "", "timer", False)),
+        ("half an hour timer", (at(18, 30), "", "timer", False)),
+        ("set a timer for one and a half hours", (at(19, 30), "", "timer", False)),
+        ("wake me up at 6", (at(6, day=18), "", "alarm", False)),
+        ("set an alarm for 5:30 in the morning", (at(5, 30, day=18), "", "alarm", False)),
+        ("పది నిమిషాల టైమర్ పెట్టు", (at(18, 10), "", "timer", False)),
+        ("రేపు ఉదయం ఆరు గంటలకి లేపు", (at(6, day=18), "", "alarm", False)),
+        ("remind me to call Anna", "when"),
+        ("wake me up", "when"),
+        ("what time is it", None),
+        ("టైమ్ ఎంత", None),
+        ("open the timer app", None),
+        ("type remind me at 6", None),
+    ],
+)
+def test_a_reminder_is_understood(said, due):
+    assert diary.parse(said, NOW) == due
+
+
+def test_reminders_outlive_a_power_cut_and_are_told_once(tmp_path):
+    told, now = [], [NOW]
+    book = diary.Diary(tmp_path / "r.json", lambda d, late: told.append((d.what, late)), lambda: now[0])
+    for text in ("remind me in 10 minutes to stir", "remind me every day at 9 PM to upload", "set a timer for 2 hours"):
+        book.add(diary.parse(text, NOW))
+    book = diary.Diary(tmp_path / "r.json", lambda d, late: told.append((d.what, late)), lambda: now[0])
+    book.ring()
+    assert told == [] and [d.what for d in book.due] == ["stir", "", "upload"]
+    now[0] = NOW + timedelta(minutes=10, seconds=1)
+    book.ring()
+    book.ring()
+    assert told == [("stir", False)]
+    now[0] = NOW + timedelta(days=1)  # the PC was off at 9 PM
+    book.ring()
+    assert told[1:] == [("", True), ("upload", True)]
+    assert [d.at for d in diary.Diary(tmp_path / "r.json").due] == [at(21, day=18)], "and again the next evening"
+
+
+def test_reminders_are_read_and_cancelled(tmp_path):
+    book = diary.Diary(tmp_path / "r.json", now=lambda: NOW)
+    assert book.answer("what are my reminders") == "You have no reminders"
+    for text in ("remind me at 7 PM to call Anna", "remind me at 8 PM to eat", "set a timer for 5 minutes"):
+        book.add(diary.parse(text, NOW))
+    assert book.answer("show my reminders") == "You have 3: timer, 6:05 PM; call Anna, 7:00 PM; eat, 8:00 PM"
+    assert book.answer("cancel the reminder to eat") == "Cancelled: eat"
+    assert book.answer("cancel the timer") == "Cancelled: timer"
+    assert book.answer("cancel the reminder to fly") == "You have no such reminder"
+    assert book.answer("delete all reminders") == "Cancelled: call Anna" and not book.due
+    assert book.answer("cancel the download") is None
+
+
+def test_a_reminder_by_voice(monkeypatch):
+    spoken = []
+    monkeypatch.setattr(ears.Jarvis, "say", lambda self, text: spoken.append(text))
+    states, sent, _ = hear(monkeypatch, "Jarvis, remind me to call Anna", "in 20 minutes")
+    assert sent == [] and states == ["wake", "sent"]
+    assert spoken[0].startswith("I will remind you ") and spoken[0].endswith(": call Anna")
+    _, sent, _ = hear(monkeypatch, "Jarvis, xx", telugu=["జార్విస్ పది నిమిషాల టైమర్ పెట్టు"], sure=0.1)
+    assert sent == [] and spoken[1] == "పది నిమిషాల టైమర్ పెట్టాను"
+
+
+def test_a_due_reminder_is_told_until_the_user_answers(monkeypatch):
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    quiet, spoken = Held(), []
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=quiet)
+    monkeypatch.setattr(ears, "RINGS", {"alarm": (5, 0.0), "reminder": (2, 0.0), "timer": (3, 5.0)})
+    monkeypatch.setattr(jarvis, "aloud", spoken.append)
+    jarvis.remind(diary.Due(NOW, "", "alarm"), False)
+    assert spoken == ["Good morning, wake up"] * 5
+    assert quiet.told == ["hold", "play again"] * 5, "what played waits each time"
+    spoken.clear()
+
+    def answered(text):
+        spoken.append(text)
+        jarvis.ringing = None  # the user said something to JARVIS
+
+    monkeypatch.setattr(jarvis, "aloud", answered)
+    jarvis.remind(diary.Due(NOW, "", "timer"), False)
+    assert spoken == ["Time is up"]
+    jarvis.remind(diary.Due(NOW, "call Anna"), True)
+    assert spoken[1].startswith("Reminder: call Anna (it was for ")
+
+
+def test_notes(tmp_path):
+    notes = diary.Notes(tmp_path / "notes.txt", lambda: NOW)
+    assert notes.answer("read my notes") == "You have no notes"
+    assert notes.answer("note down buy onions") == "Noted: buy onions"
+    assert notes.answer("remember that the rent is due") == "Noted: the rent is due"
+    assert notes.answer("read my notes") == "Your notes: buy onions; the rent is due"
+    assert notes.answer("clear my notes") == "Your notes are cleared"
+    assert notes.answer("read my notes") == "You have no notes"
+    assert (tmp_path / "notes.old.txt").read_text(encoding="utf-8").count("\n") == 2, "kept beside it"
+    assert notes.answer("open Notepad") is None
+
+
+@pytest.mark.parametrize(
+    "said, answer",
+    [
+        ("what is 25 times 40", "25 times 40 is 1,000"),
+        ("what is 20 percent of 1500", "20 percent of 1500 is 300"),
+        ("how much is 10 plus 5 times 2", "10 plus 5 times 2 is 20"),
+        ("7 divided by 2", "7 divided by 2 is 3.5"),
+        ("what is 5 divided by 0", "That sum has no answer"),
+        ("play 7.8", None),
+        ("what is 2026", None),
+        ("what is the capital of India", None),
+    ],
+)
+def test_small_sums(said, answer):
+    assert diary.sums(said) == answer
+
+
+def test_words_the_user_teaches(monkeypatch, tmp_path):
+    words = habits.Words(tmp_path / "w.json")
+    assert words.answer("when I say kitchen, open Notepad") == "Learned: kitchen means open Notepad"
+    assert words.answer("when I say stop, open Notepad") == "Choose another word, please"
+    words = habits.Words(tmp_path / "w.json")
+    assert words.turn("Kitchen") == "open Notepad" and words.turn("kitchens") == "open Notepad"
+    assert words.turn("open the kitchen") == "open the kitchen"
+    assert words.answer("what did I teach you") == "You taught me: kitchen: open Notepad"
+    assert words.answer("forget kitchen") == "Forgotten: kitchen" and words.answer("forget it all") is None
+    _, sent, _ = hear(monkeypatch, "Jarvis, when I say work time, open Notepad", "Jarvis, work time")
+    assert sent == [("run_task", "open Notepad")]
+
+
+def test_work_modes(monkeypatch, screens):
+    there = [("DaVinci Resolve", "first"), ("browser", "second+left"), ("VS Code", "second+right")]
+    monkeypatch.setattr(screens, "layout", lambda self: there, raising=False)
+    placed = []
+    monkeypatch.setattr(ears.Jarvis, "side_by_side", lambda self, pair, screen, request: placed.append(pair))
+    _, sent, seen = hear(monkeypatch, "Jarvis, save this as editing mode", "Jarvis, start editing mode")
+    assert sent == [] and placed == [there]
+    assert ("sent", "Saved editing mode: DaVinci Resolve, browser, VS Code") in seen
+    assert hear(monkeypatch, "Jarvis, turn on dark mode")[1] == [("run_task", "turn on dark mode")]
+    assert hear(monkeypatch, "Jarvis, delete editing mode", "Jarvis, start editing mode")[1], "gone"
+
+
+@pytest.fixture
+def folders(monkeypatch, tmp_path):
+    own, videos = tmp_path / "Downloads", tmp_path / "edited"
+    for i, name in enumerate(["bill old.pdf", "Budget_2026.xlsx", "cat.jpg", "setup.exe", "Screenshot 5.png"]):
+        (own / name).parent.mkdir(exist_ok=True)
+        (own / name).write_text("x")
+        ears.os.utime(own / name, (1000 + i, 1000 + i))
+    (videos / "deep").mkdir(parents=True)
+    (videos / "deep" / "fish.mp4").write_text("x")
+    (tmp_path / "jobs" / "one").mkdir(parents=True)
+    for name in ("final.mp4", "piece.mp4"):
+        (tmp_path / "jobs" / "one" / name).write_text("x")
+    (tmp_path / "folders.json").write_text(
+        ears.json.dumps({"cooking video": [str(videos)], "job video": [str(tmp_path / "jobs/*/final.mp4")]})
+    )
+    monkeypatch.setattr(ears.jarvis_files, "own_folders", lambda: [own])
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "said, name",
+    [
+        ("open my latest cooking video", "fish.mp4"),
+        ("open my last job video", "final.mp4"),
+        ("open the last screenshot", "Screenshot 5.png"),
+        ("open the latest pdf", "bill old.pdf"),
+        ("open the last download", "Screenshot 5.png"),
+        ("find the file budget 2026", "Budget_2026.xlsx"),
+        ("open the bill pdf", "bill old.pdf"),
+        ("open the latest fish pdf", "I found no fish pdf"),
+        ("open the file setup", None),
+        ("open the video fish curry", None),  # one on YouTube
+        ("open File Explorer", None),
+        ("open a new document", None),
+        ("open Documents", None),
+    ],
+)
+def test_a_file_is_found_by_what_it_is(folders, said, name):
+    found = ears.jarvis_files.Files(folders / "folders.json").find(said)
+    assert (found.name if isinstance(found, Path) else found) == name
+
+
+def test_only_documents_and_media_are_opened(monkeypatch, folders):
+    opened = []
+    monkeypatch.setattr(ears.jarvis_files.os, "startfile", opened.append, raising=False)
+    assert hear(monkeypatch, "Jarvis, open my latest cooking video")[1] == []
+    assert [p.name for p in opened] == ["fish.mp4"]
+    ears.jarvis_files.open_file(folders / "Downloads" / "setup.exe")
+    assert len(opened) == 1
+
+
+SKY = {
+    "current": {"temperature_2m": 26.6, "weather_code": 2},
+    "daily": {"temperature_2m_max": [31], "temperature_2m_min": [20.6], "precipitation_probability_max": [None]},
+}
+
+
+def test_the_weather_needs_a_city_the_user_said(tmp_path):
+    asked = []
+
+    def fetch(address):
+        asked.append(address)
+        return SKY if "forecast" in address else {"results": [{"name": "Guntur", "latitude": 16.3, "longitude": 80.4}]}
+
+    day = ears.jarvis_morning.Morning(tmp_path / "city.txt", fetch, lambda: at(7, 5))
+    assert day.answer("what is the weather") == "Say: my city is, and its name" and asked == []
+    assert "degrees" not in day.answer("good morning") and asked == []
+    assert day.answer("my city is Guntur") == "Your city is Guntur"
+    weather = "Guntur: 27 degrees, some clouds. Today 21 to 31, chance of rain 0 percent"
+    assert day.answer("how is the weather today") == weather
+    said = day.answer("good morning", "The battery is at 80 percent", "You have no reminders")
+    assert said == (
+        f"Good morning. It is 7:05 AM, Thursday, 17 December. The battery is at 80 percent. {weather}. You have no reminders"
+    )
+    day.fetch = lambda address: (_ for _ in ()).throw(OSError())
+    assert day.answer("weather in Guntur") == "I cannot read the weather now"
+    assert day.wants("open the weather app") == ""
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    """The window in front, and what JARVIS typed into it."""
+    front = [5]
+    monkeypatch.setattr(ears, "in_front", lambda: (front[0], "Notepad"))
+    monkeypatch.setattr(ears, "foreground", lambda: front[0])
+    return front
+
+
+def test_what_is_dictated_is_typed(monkeypatch, desk):
+    says = ["Jarvis, type what I say", 'He said "hello".', "new line", "[noise]", "delete that", "Stop typing.", "More"]
+    states, sent, _ = hear(monkeypatch, *says)
+    assert [text for _, text in sent] == ["type \"He said 'hello'. \"", "press enter", "press ctrl+z"]
+    assert states[-2:] == ["stopped", "missed"], "afterwards it needs its name again"
+
+
+def test_dictation_in_telugu(monkeypatch, desk):
+    telugu = ["", "అందరికీ నమస్‌తే", "టైపింగ్ ఆపు"]
+    _, sent, seen = hear(monkeypatch, "Jarvis, start typing in Telugu", "xx", "yy", telugu=telugu[1:])
+    assert sent == [("run_task", 'type "అందరికీ నమస్తే "')] and ("stopped", "I stopped typing") in seen
+
+
+def test_dictation_never_goes_into_another_window(monkeypatch, desk):
+    texts = []
+    monkeypatch.setattr(ears, "control", lambda op, **args: texts.append(args.get("text")) or {"value": "ok"})
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu())
+    for text, window in (("Jarvis, start typing", 5), ("hello", 5), ("my secret", 6), ("more", 5)):
+        desk[0] = window
+        monkeypatch.setattr(ears, "transcribe", lambda pcm, text=text: (text, 0.9))
+        jarvis.hear(None)
+    assert texts == ['type "hello "'] and jarvis.typing is None
+
+
+def test_an_ai_account_without_credits_is_said_plainly(monkeypatch):
+    spoken = []
+    monkeypatch.setattr(ears.Jarvis, "say", lambda self, text: spoken.append(text))
+    for note, says in (
+        ("credit_balance_exhausted", "has no credits left"),
+        ("invalid_api_key", "does not accept the key"),
+    ):
+        failed = {"value": {"task_id": 1, "state": "stopped", "notes": [f"Model call failed (x): {note}"]}}
+        seen = hear(monkeypatch, "Jarvis, tidy my windows", reply=failed)[2]
+        assert seen[-1] == ("error", f"The AI account {says}: see Settings")
+        assert spoken.pop() == f"The AI account {says}"
+
+
+@pytest.mark.parametrize(
+    "said, action",
+    [
+        ("pass the YouTube channel", ("pause", 0)),
+        ("stop the video", ("pause", 0)),
+        ("close YouTube", ("close_tab", 0)),
+        ("play it from the beginning", ("again", 0)),
+        ("turn on the subtitles", ("words_on", 0)),
+        ("subtitles off", ("words_off", 0)),
+        ("speed 1.5", ("speed", 150)),
+        ("set the video speed to 2", ("speed", 200)),
+        ("normal speed", ("speed", 100)),
+        ("increase the sound in laptop", ("up", 0)),
+        ("increase the sound in laptop 100%", ("set", 100)),
+        ("what is your time", ("time", 0)),
+        ("skip the hand", ("skip", 0)),
+        ("close YouTube and open Notepad", None),
+        ("write subtitles for my video", None),
+    ],
+)
+def test_more_that_is_done_without_a_model(said, action):
+    found = controls.asked(said)
+    assert (found and (found[0], found[1] if action and action[1] else 0)) == action
+
+
+def test_the_speed_of_a_video_is_set_from_the_slowest(monkeypatch):
+    keys = []
+    monkeypatch.setattr(controls, "key", lambda *codes, times=1: keys.append(codes[-1]))
+    monkeypatch.setattr(controls.time, "sleep", lambda s: None)
+    controls.speed(150)
+    assert keys == [0xBC] * 8 + [0xBE] * 5  # 0.25, then five steps of a quarter
+
+
+@pytest.mark.parametrize(
+    "heard, meant",
+    [
+        ("left said open VS Code", "left side open VS Code"),
+        ("go back to my channel", "go to my channel"),
+        ("keep DaVinci Resolve HP", "keep DaVinci Resolve in HP"),
+        ("keep the browser in HP", "keep the browser in HP"),
+        ("keep Notepad in bright side", "keep Notepad in right side"),
+        ("Cool screen", "full screen"),
+        ("blows WhatsApp", "close WhatsApp"),
+        ("maximize Bowser", "maximize browser"),
+        ("goes to YouTube", "goes to YouTube"),
+        ("go back", "go back"),
+        ("he said yes", "he said yes"),
+    ],
+)
+def test_words_that_whisper_mishears(heard, meant):
+    assert ears.as_command(heard) == meant
+
+
+def test_a_badly_heard_dish_is_the_one_title_that_is_clearly_nearest():
+    titles = ["Chicken Fry in a Cast Iron Pan | వేపుడు", "Tomato Rasam", "Fish Curry Village Style", "Onion Pakoda"]
+    videos = [ears.jarvis_videos.Video(str(i), t) for i, t in enumerate(titles)]
+    guess = ears.jarvis_videos.guess
+    assert guess("part of chicken fried in cost iron", videos) is videos[0]
+    assert guess("tomato rossum", videos) is videos[1]
+    assert guess("chicken biryani", videos) is None, "another dish"
+    assert guess("my brother's wedding", videos) is None and guess("me", videos) is None
+
+
+def test_answers_in_telugu():
+    voice = ears.jarvis_voice
+    assert voice.time_(at(18, 30)) == "ఇప్పుడు సమయం సాయంత్రం ఆరు గంటల ముప్పై నిమిషాలు"
+    assert voice.date(NOW) == "ఈ రోజు గురువారం, డిసెంబర్ పదిహేడు"
+    assert voice.battery(81, True) == "బ్యాటరీ ఎనభై ఒకటి శాతం ఉంది, ఛార్జ్ అవుతోంది"
+    assert voice.noted(diary.parse("రేపు ఉదయం ఆరు గంటలకి లేపు", NOW), NOW) == "రేపు ఉదయం ఆరు గంటలకు అలారం పెట్టాను"
+
+
+def test_a_voice_of_the_users_for_telugu(tmp_path):
+    (tmp_path / "said.wav").write_bytes(b"x")
+    program = (
+        f"import sys\nfor line in sys.stdin: print({str(tmp_path / 'said.wav')!r} if line.strip() else '', flush=True)"
+    )
+    (tmp_path / "voice.json").write_text(ears.json.dumps({"run": [sys.executable, "-c", program]}), encoding="utf-8")
+    voice = ears.jarvis_voice.Telugu(tmp_path / "voice.json")
+    try:
+        assert voice.wave("నమస్తే") == voice.wave("సరే") == str(tmp_path / "said.wav"), "one program for all"
+    finally:
+        voice.process.kill()
+    assert ears.jarvis_voice.Telugu(tmp_path / "none.json").wave("నమస్తే") == ""
+
+
+@pytest.mark.parametrize(
+    "said, english",
+    [
+        ("యూట్యూబ్ క్లోజ్ చేయి", "close YouTube"),
+        ("తెలుగులో టైప్ చేయి", "type in Telugu"),
+        ("నేను చెప్పింది టైప్ చేయి", "type in Telugu"),
+        ("టైపింగ్ ఆపు", "stop typing"),
+        ("ఈ రోజు వాతావరణం ఎలా ఉంది", "what is the weather"),
+        ("గుడ్ మార్నింగ్", "good morning"),
+        ("తెలుగు పాటలు ప్లే చేయి", "play Telugu songs"),
+        ("డాక్యుమెంట్స్ ఓపెన్ చేయి", "open Documents"),
+        ("నా రిమైండర్స్ చెప్పు", "what are my reminders"),
+    ],
+)
+def test_the_new_requests_in_telugu(said, english):
+    assert ears.jarvis_telugu.command(said) == english
+
+
+def test_the_small_network_for_the_name_fits_the_listener():
+    with np.load(PATH.parent / "jarvis_name.npz", allow_pickle=False) as file:
+        net = {k: file[k] for k in file.files}
+    assert 0.2 < float(net["sure"]) < 0.9
+    quiet = np.zeros((3, names_heard.FRAMES, 96), np.float32)
+    assert (names_heard.score(quiet, net) < float(net["sure"])).all(), "silence is not the name"
