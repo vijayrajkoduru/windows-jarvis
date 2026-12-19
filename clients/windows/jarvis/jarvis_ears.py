@@ -368,7 +368,7 @@ def named(piece: Callable[[float], np.ndarray], telugu, call: Call) -> bool:
         if call.read:
             return False
         try:
-            if NAMED.search(transcribe(pcm16, timeout=6.0)[0]):
+            if NAMED.search(transcribe(pcm16, timeout=15.0)[0]):
                 return True
         except Exception as exc:
             log.warning("speech server unreachable (%s)", type(exc).__name__)
@@ -957,6 +957,10 @@ class Jarvis:
         kind, cmd = what = what[:2]
         said = said or cmd
         log.info("heard: %s %s", kind, said)
+        if kind == "task" and getattr(self.quiet, "paused", False) and len(cmd.split()) > 14:
+            log.info("too long while a video played, not used")
+            self.sign.show("missed", "I did not get that. Say it again")
+            return None
         if not self.send:
             return what
         self.ringing = None
@@ -1579,6 +1583,10 @@ class Jarvis:
                 self.sign.show("error", f"The AI account {about}: see Settings")
                 self.say(f"The AI account {about}")
                 return
+            if why.startswith("Not verified:"):
+                log.info("probably done (%s)", why[-160:])
+                self.sign.show("sent", "Probably done: " + why[len("Not verified:"):].strip()[:80])
+                return
             log.warning("the task did not finish (%s)", why[-160:] or "no reason given")
             used = any("mouse or keyboard" in str(note) for note in task.get("notes") or [])
             why = "You clicked or typed, so I stopped" if used else f"Could not finish: {said}"
@@ -1751,6 +1759,16 @@ def show_states(sign: Sign) -> None:
     sign.close()
 
 
+def faster_reader() -> None:
+    """The speech reader gets the processor before other programs, so commands are not lost."""
+    try:
+        import psutil
+        for p in psutil.process_iter(["name"]):
+            if (p.info.get("name") or "").lower() == "whisper-server.exe":
+                p.nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
+    except Exception as exc:
+        log.info("speech reader priority not raised (%s)", type(exc).__name__)
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--wav", type=Path, help="run a recording through the listener instead of the microphone")
@@ -1769,6 +1787,7 @@ def main() -> int:
     if sys.stdout is not None:
         handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=handlers)
+    faster_reader()
     telugu = jarvis_telugu.Recogniser()
     if args.wav:
         telugu.load()

@@ -103,6 +103,12 @@ _APP = re.compile(
 )
 
 
+SOUNDS_LIKE = [  # words the speech reader often writes wrongly, and what he said
+    (re.compile(r"\bkeep the (?:ad|add|hand)\b", re.IGNORECASE), "skip the ad"),
+    (re.compile(r"\b(?:n?vs ?cort|vs course|nvs code)\b", re.IGNORECASE), "VS Code"),
+    (re.compile(r"\bclear,? recycle (?:in|bin)\b", re.IGNORECASE), "empty the recycle bin"),
+]
+
 class Names:
     """The user's names, and how the recognisers write them."""
 
@@ -119,6 +125,8 @@ class Names:
 
     def right(self, text: str) -> str:
         """`text` with each known name written as the user writes it."""
+        for heard, said in SOUNDS_LIKE:
+            text = heard.sub(said, text)
         for name, heard, _ in self.known:
             text = heard.sub(lambda _m, name=name: name, text)
         return text
