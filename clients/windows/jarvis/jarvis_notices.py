@@ -32,9 +32,9 @@ _ASKS = re.compile(
 )
 _POLITE = re.compile(r"^(?:please\s+|can you\s+|could you\s+|now\s+|just\s+)+|\s+please$", re.IGNORECASE)
 _KNOWN = (
-    ("whatsapp", "WhatsApp"), ("outlook", "Outlook"), ("msedge", "Edge"), ("chrome", "Chrome"), ("teams", "Teams"),
+    ("whatsapp", "WhatsApp"), ("outlook", "Outlook"), ("msedge", "Edge"), ("microsoftedge", "Edge"), ("chrome", "Chrome"), ("teams", "Teams"),
     ("slack", "Slack"), ("telegram", "Telegram"), ("windowsstore", "Microsoft Store"), ("yourphone", "Phone Link"),
-    ("securityandmaintenance", "Windows Security"), ("sechealth", "Windows Security"), ("resolve", "DaVinci Resolve"),
+    ("securityandmaintenance", "Windows Security"), ("sechealth", "Windows Security"), ("securitycenter", "Windows Security"), ("screensketch", "Snipping Tool"), ("resolve", "DaVinci Resolve"),
     ("visualstudiocode", "VS Code"), ("freefall", ""), ("jarvis", ""),
 )  # fmt: skip
 _SITES = (("whatsapp", "WhatsApp"), ("mail.google", "Gmail"), ("youtube", "YouTube"), ("outlook", "Outlook"))

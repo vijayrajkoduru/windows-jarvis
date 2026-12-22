@@ -2733,6 +2733,9 @@ def test_the_notifications_windows_keeps_are_said_newest_first(tmp_path):
     many = [notices.Notice("Edge", f"page {i}", float(i)) for i in range(8)]
     assert notices.said(many).endswith("Edge, page 4. And 3 more")
     assert notices.recent(0.0, tmp_path / "none.db") is None
+    assert notices.app("Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!App") == "Edge", "Edge from the Store"
+    assert notices.app("Windows.SystemToast.SecurityCenter") == "Windows Security"
+    assert notices.app("Microsoft.ScreenSketch_8wekyb3d8bbwe!App") == "Snipping Tool"
     assert notices.said(None) == "I cannot read the notifications"
     assert len(notices.words(toast("x" * 500))[0]) == notices.LONGEST
 
