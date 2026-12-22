@@ -226,6 +226,14 @@ in the menu bar. It has no console window.
   question. The package takes 20 s to load on a quiet PC and over 2 minutes on
   a busy one, so it is loaded in the background at start and questions go to
   the app until it is in ("quick answers are ready" in the log).
+- **Notifications, read out** (`jarvis/jarvis_notices.py`): "Jarvis, read my
+  notifications", "any new messages?", "what did I miss?" says what Windows
+  still has in its notification centre, the newest first: the program (for
+  a page's notification the page: WhatsApp, Gmail), then its text; 5 are read
+  and the rest is counted. Asked again, only what came since; "read all my
+  notifications" says the last 2 days again. It reads Windows' own database
+  of them (`wpndatabase.db`), never writes it, and logs nothing of it. On
+  request only: JARVIS never reads a message out by itself.
 - **Messages and mail** (`jarvis/jarvis_people.py`): "Jarvis, send a WhatsApp
   message to Ravi saying I will be late", "message Ravi that ...", "send an
   email to Ravi about the invoice saying it is paid". JARVIS writes it and
@@ -253,7 +261,10 @@ in the menu bar. It has no console window.
   "snapping", "disable this clip", "insert", "overwrite", "append to the
   end", "new timeline", "new bin", "import media", and the pages: "go to the
   color page", "edit page", "cut page", "deliver page". "Again" repeats the
-  last one. "Play" alone, while a song waits for JARVIS, is for the song;
+  last one. Several in one sentence are done one after the other, when every
+  part is one: "cut here, forward 5 seconds and cut again", "mark in, forward
+  10 seconds, mark out" (8 at most; with a part that is no edit, nothing of
+  it is done here). "Play" alone, while a song waits for JARVIS, is for the song;
   "play the timeline" is always Resolve. The keys go to whatever in Resolve
   has the keyboard, so with the cursor in a text box a letter is typed
   there; with another layout chosen in Resolve the keys are not these. Not

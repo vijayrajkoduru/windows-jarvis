@@ -4,7 +4,8 @@ Only while DaVinci Resolve is the window in front. Each request presses the
 key Resolve itself has for it in its own keyboard layout ("DaVinci Resolve",
 the default: Blackmagic's shortcut sheet), so it is done at once, where the
 model would look at the screen and need 6 s or more. Whole sentences only;
-anything else goes on as before.
+anything else goes on as before. Several in one sentence are done one after
+the other ("cut here, forward 5 seconds and cut again"), when every part is one.
 
 The keys go to whatever in Resolve has the keyboard: with the cursor in a text
 box (a clip's name, a search) a letter is typed there. With another keyboard
@@ -110,6 +111,9 @@ _PAGE = re.compile(
 )
 _POLITE = re.compile(r"^(?:please\s+|can you\s+|could you\s+|now\s+|just\s+)+|\s+please$", re.IGNORECASE)
 _BARE = re.compile(r"^(?:play|pause)$", re.IGNORECASE)
+MOST = 8  # edits in one sentence
+_THEN = re.compile(r"\s*[,;]\s*(?:(?:and|then)\s+)*|\s+(?:(?:and|then)\s+)+", re.IGNORECASE)
+_AGAIN = re.compile(r"^(?:again|once\s+more|the\s+same(?:\s+again)?)$|\s+(?:again|once\s+more)$", re.IGNORECASE)
 
 
 def asked(text: str) -> Edit | None:
@@ -124,6 +128,29 @@ def asked(text: str) -> Edit | None:
             times = max(1, min(_NUMBER.get(said) or int(said), most))
             return Edit(done.format(n=times, s="" if times == 1 else "s"), keys, times, bool(_BARE.match(text)))
     return None
+
+
+def chain(text: str) -> list[Edit] | None:
+    """Several edits in one sentence: "cut here, forward 5 seconds and cut
+    again". Every part has to be one; None otherwise, and for one alone."""
+    text = " ".join(_POLITE.sub("", text.strip().strip(" .,!?")).split())
+    breaks = [m.span() for m in _THEN.finditer(text)]
+    starts, ends = [0, *(end for _, end in breaks)], [*(start for start, _ in breaks), len(text)]
+    edits: list[Edit] = []
+    first = 0
+    while first < len(starts):
+        for last in range(len(starts) - 1, first - 1, -1):  # the longest that is one: "delete it and leave the gap"
+            part = text[starts[first] : ends[last]]
+            alone = first == last  # "cut again", "again": only of one part
+            same = alone and _AGAIN.fullmatch(part) and edits
+            edit = edits[-1] if same else asked(_AGAIN.sub("", part) if alone else part)
+            if edit:
+                break
+        else:
+            return None
+        edits.append(edit)
+        first = last + 1
+    return edits if 1 < len(edits) <= MOST else None
 
 
 def in_front(desktop) -> bool:
@@ -141,3 +168,11 @@ def press(edit: Edit, user32=None, between: float = 0.03) -> None:
         for up in (0, 2):  # all down, then all up, the last one first
             for code in reversed(edit.keys) if up else edit.keys:
                 user32.keybd_event(code, user32.MapVirtualKeyW(code, 0), up | int(code in _EXTENDED), None)
+
+
+def press_all(edits: list[Edit], between: float = 0.25) -> None:
+    """One after the other, with the time Resolve needs to do each."""
+    for again, edit in enumerate(edits):
+        if again:
+            time.sleep(between)
+        press(edit)

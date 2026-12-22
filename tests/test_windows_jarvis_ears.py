@@ -31,6 +31,7 @@ def nothing_of_this_pc(tmp_path, monkeypatch):
     monkeypatch.setattr(ears.jarvis_answers, "SETTINGS", tmp_path / "no-settings.json")  # no model: no request
     monkeypatch.setattr(ears.jarvis_resolve, "in_front", lambda desktop: False)  # never a key into his editor
     monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit, **how: None)
+    monkeypatch.setattr(ears.jarvis_notices, "PATH", tmp_path / "no-notifications.db")  # never his own
     monkeypatch.setattr(ears.jarvis_people, "open_link", lambda url: None)  # never his browser or his mail
 
 
@@ -2458,6 +2459,7 @@ def test_the_keys_are_pressed_together_with_their_scan_codes_and_let_go_in_rever
 def test_davinci_resolve_is_edited_by_voice_only_while_it_is_in_front(monkeypatch):
     pressed = []
     monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit: pressed.append((edit.keys, edit.times)))
+    monkeypatch.setattr(ears.jarvis_resolve.time, "sleep", lambda s: None)
     _, sent, seen = hear(monkeypatch, "Jarvis, redo.")
     assert pressed == [], "another window is in front: no key of Resolve's"
     monkeypatch.setattr(ears.jarvis_resolve, "in_front", lambda desktop: True)
@@ -2629,3 +2631,132 @@ def test_send_it_sends_only_what_was_written_and_only_in_its_own_window(monkeypa
     say("Jarvis, message Ravi that I am here")
     say("Jarvis, stop")
     assert jarvis.people.waiting() is None and pressed == [(0x0D,)], "after stop nothing is sent"
+
+
+def test_several_edits_in_one_sentence_are_done_one_after_the_other(monkeypatch):
+    resolve = ears.jarvis_resolve
+    done = lambda said: [edit.done for edit in resolve.chain(said) or []]  # noqa: E731
+    assert done("cut here, forward 5 seconds and cut again") == ["Cut here", "Forward 5 seconds", "Cut here"]
+    assert done("go to the beginning and then play") == ["Start of the timeline", "Play"]
+    assert done("select this clip and delete it and leave the gap, then zoom out") == [
+        "Select the clip",
+        "Delete, the gap stays",
+        "Zoom out",
+    ]
+    assert done("next clip, again, again") == ["Next clip", "Next clip", "Next clip"]
+    assert done("mark in, forward 10 seconds, mark out") == ["In point", "Forward 10 seconds", "Out point"]
+    assert resolve.chain("cut here") is None, "one alone is no chain"
+    assert resolve.chain("cut here and open Notepad") is None, "a part that is no edit: nothing of it is done"
+    assert resolve.chain("again and again") is None
+    assert resolve.chain(", ".join(["next frame"] * 9)) is None, "too many: the app's way"
+    pressed, waits = [], []
+    monkeypatch.setattr(resolve, "press", lambda edit: pressed.append(edit.keys))
+    monkeypatch.setattr(resolve.time, "sleep", waits.append)
+    resolve.press_all(resolve.chain("cut here, next frame and cut again"), between=0.2)
+    assert pressed == [(0x11, 0x42), (0x27,), (0x11, 0x42)] and waits == [0.2, 0.2]
+    monkeypatch.setattr(resolve, "in_front", lambda desktop: True)
+    _, sent, seen = hear(monkeypatch, "Jarvis, cut here, forward 2 seconds and cut again.")
+    assert sent == [] and seen[-1] == ("sent", "Resolve: Cut here, Forward 2 seconds, Cut here")
+    assert pressed[3:] == [(0x11, 0x42), (0x10, 0x27), (0x11, 0x42)]
+
+
+def notifications(path, *toasts):
+    """A database as Windows keeps it: (program, what it says as XML or None, seconds since 1970)."""
+    import sqlite3
+
+    db = sqlite3.connect(path)
+    db.execute("create table NotificationHandler (RecordId integer primary key, PrimaryId text)")
+    db.execute(
+        "create table Notification ([Order] integer primary key, HandlerId integer, Type text, Payload blob,"
+        " ArrivalTime int64)"
+    )
+    for i, (program, payload, at) in enumerate(toasts, 1):
+        db.execute("insert into NotificationHandler values (?, ?)", (i, program))
+        kind = "tile" if payload is None else "toast"
+        arrived = int(at * 10_000_000) + 116444736000000000
+        db.execute("insert into Notification values (?, ?, ?, ?, ?)", (i, i, kind, (payload or "").encode(), arrived))
+    db.commit()
+    db.close()
+
+
+def toast(*lines, site=""):
+    texts = "".join(f"<text>{line}</text>" for line in lines)
+    by = f'<text placement="attribution">{site}</text>' if site else ""
+    return f'<toast><visual><binding template="ToastGeneric">{texts}{by}<image src="x.png"/></binding></visual></toast>'
+
+
+@pytest.mark.parametrize(
+    "said, kind",
+    [
+        ("read my notifications", "new"),
+        ("Read out my new messages.", "new"),
+        ("any new messages", "new"),
+        ("do I have any notifications", "new"),
+        ("what did I miss", "new"),
+        ("please read all my notifications", "all"),
+        ("read the message from Ravi", ""),
+        ("send a message to Ravi", ""),
+        ("open notifications", ""),
+        ("read this page", ""),
+    ],
+)
+def test_the_notifications_are_read_only_when_asked_for(said, kind):
+    assert ears.jarvis_notices.wants(said) == kind
+
+
+def test_the_notifications_windows_keeps_are_said_newest_first(tmp_path):
+    notices = ears.jarvis_notices
+    path = tmp_path / "wpndatabase.db"
+    notifications(
+        path,
+        ("MSEdge", toast("Ravi", "I am   coming", site="web.whatsapp.com"), 1000.0),
+        ("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", toast("Anu", "The invoice"), 2000.0),
+        ("Microsoft.WindowsStore_8wekyb3d8bbwe!App", None, 3000.0),  # a tile: not a notification
+        ("C:\\Program Files\\Some Tool\\PhotoTool.exe", toast("Export finished"), 500.0),
+        ("Chrome", "<toast><visual><binding><text>broken", 2500.0),
+        (
+            "Chrome",
+            '<!DOCTYPE x [<!ENTITY a "b">]><toast><visual><binding><text>&a;</text></binding></visual></toast>',
+            2600.0,
+        ),
+        ("com.freefall.app", toast("JARVIS", "its own"), 2700.0),
+    )
+    found = notices.recent(900.0, path)
+    assert [(n.app, n.text, n.at) for n in found] == [
+        ("Outlook", "Anu: The invoice", 2000.0),
+        ("WhatsApp", "Ravi: I am coming", 1000.0),
+    ]
+    assert notices.said(found) == "2 new notifications. Outlook, Anu: The invoice. WhatsApp, Ravi: I am coming"
+    assert [n.app for n in notices.recent(0.0, path)] == ["Outlook", "WhatsApp", "Photo Tool"]
+    assert notices.said([]) == "No new notifications" and notices.said([], "all") == "No notifications"
+    assert notices.said(found[:1], "all") == "1 notification. Outlook, Anu: The invoice"
+    many = [notices.Notice("Edge", f"page {i}", float(i)) for i in range(8)]
+    assert notices.said(many).endswith("Edge, page 4. And 3 more")
+    assert notices.recent(0.0, tmp_path / "none.db") is None
+    assert notices.said(None) == "I cannot read the notifications"
+    assert len(notices.words(toast("x" * 500))[0]) == notices.LONGEST
+
+
+def test_jarvis_reads_the_notifications_out_and_then_only_the_new_ones(monkeypatch, tmp_path):
+    import time as clock
+
+    path, spoken = tmp_path / "wpndatabase.db", []
+    notifications(path, ("MSEdge", toast("Ravi", "I am coming", site="web.whatsapp.com"), clock.time() - 60))
+    monkeypatch.setattr(ears.jarvis_notices, "PATH", path)
+    monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: spoken.append(text) or True)
+    monkeypatch.setattr(ears, "control", lambda op, **args: {"value": "ok"})
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    sign = FakeSign()
+    jarvis = ears.Jarvis(sign=sign, telugu=Telugu())
+
+    def say(text):
+        monkeypatch.setattr(ears, "transcribe", lambda pcm: (text, 0.9))
+        jarvis.spoke_until = 0.0
+        jarvis.hear(None)
+        return sign.seen[-1][1]
+
+    assert say("Jarvis, read my notifications") == "1 new notification. WhatsApp, Ravi: I am coming"
+    assert spoken[-1] == "1 new notification. WhatsApp, Ravi: I am coming"
+    assert say("Jarvis, any new messages?") == "No new notifications", "already read out"
+    assert say("Jarvis, read all my notifications") == "1 notification. WhatsApp, Ravi: I am coming"

@@ -57,6 +57,7 @@ import jarvis_habits
 import jarvis_links
 import jarvis_morning
 import jarvis_name
+import jarvis_notices
 import jarvis_people
 import jarvis_quiet
 import jarvis_resolve
@@ -827,6 +828,7 @@ class Jarvis:
         self.files = jarvis_files.Files(HOME / "folders.json")
         self.morning = jarvis_morning.Morning(HOME / "city.txt")
         self.people = jarvis_people.People(HOME / "people.json")
+        self.noticed = 0.0  # when the notifications were read out last
         self.telugu_voice = jarvis_voice.Telugu(HOME / "telugu-voice.json")
         self.in_telugu = False  # the last request was
         self.typing: tuple[int, str] | None = None  # the window that is dictated into, and the language
@@ -1124,7 +1126,9 @@ class Jarvis:
             self.last = cmd
         if kind == "stop":
             self.people.written = None  # what was written is not sent on a later "send it"
-        if kind == "task" and (self.letter(cmd) or self.edit(cmd) or self.daily(cmd, said) or self.at_once(cmd)):
+        if kind == "task" and (self.letter(cmd) or self.edit(cmd) or self.notices(cmd)):
+            return what
+        if kind == "task" and (self.daily(cmd, said) or self.at_once(cmd)):
             return what
         if kind == "task" and (self.use_screen(cmd) or self.full_screen(cmd) or self.place_window(cmd)):
             return what
@@ -1207,14 +1211,27 @@ class Jarvis:
         """An edit in DaVinci Resolve, done with Resolve's own key for it
         (jarvis_resolve.py). False: not one, or Resolve is not in front."""
         edit = jarvis_resolve.asked(cmd)
-        if not edit or edit.bare and getattr(self.quiet, "paused", False):
+        if edit and edit.bare and getattr(self.quiet, "paused", False):
             return False  # "play" while a song waits for JARVIS: the song
-        if not jarvis_resolve.in_front(jarvis_windows.Desktop()):
+        edits = [edit] if edit else jarvis_resolve.chain(cmd)
+        if not edits or not jarvis_resolve.in_front(jarvis_windows.Desktop()):
             return False
-        threading.Thread(target=jarvis_resolve.press, args=(edit,), daemon=True).start()
-        self.sign.show("sent", f"Resolve: {edit.done}")
+        threading.Thread(target=jarvis_resolve.press_all, args=(edits,), daemon=True).start()
+        self.sign.show("sent", f"Resolve: {', '.join(edit.done for edit in edits)}")
         beep("sent")
         return True
+
+    def notices(self, cmd: str) -> bool:
+        """What Windows showed, read out on request (jarvis_notices.py)."""
+        kind = jarvis_notices.wants(cmd)
+        if not kind:
+            return False
+        now = time.time()
+        since = now - jarvis_notices.ALL_S if kind == "all" else self.noticed or now - jarvis_notices.FIRST_S
+        found = jarvis_notices.recent(since)
+        if found is not None:
+            self.noticed = now
+        return self.tell(jarvis_notices.said(found, kind))
 
     def tell(self, text: str, aloud: bool = True) -> bool:
         """Answer the user, on the sign and aloud."""
