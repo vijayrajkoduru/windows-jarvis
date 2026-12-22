@@ -2970,6 +2970,10 @@ def test_jarvis_calls_from_the_phone_and_says_who(monkeypatch):
     [
         ("learn my voice", "learn"),
         ("Remember my voice.", "learn"),
+        ("Love my voice", "learn"),
+        ("learn my voice from the PC", "learn"),
+        ("learn my voice now.", "learn"),
+        ("I love my voice", ""),
         ("listen only to me", "only"),
         ("only listen to my voice", "only"),
         ("listen to everyone", "everyone"),
@@ -3080,6 +3084,28 @@ def test_without_the_voice_network_nothing_is_learned_and_nobody_is_locked_out(m
     me = ears.jarvis_speaker.Me(tmp_path / "voice", embed=gone)
     me.picture, me.only = np.ones(8, np.float32), True
     assert me.mine(np.full(ears.RATE, 2, np.int16)) == (True, 1.0), "the network is gone: everybody is heard"
+
+
+def test_a_request_jarvis_does_itself_is_not_an_answer_to_what_the_model_asked(monkeypatch, tmp_path):
+    jarvis, say, sent, spoken = listener_with_a_voice(monkeypatch, tmp_path)
+    asked_back = lambda: ("love my voice", "What would you like me to do?", ears.time.monotonic() + 60)  # noqa: E731
+    jarvis.asked = asked_back()
+    assert say("Jarvis, learn my voice.").startswith("Say Jarvis and a short request, 10 times"), "as at 2:01 AM"
+    assert sent == [] and jarvis.learns() and jarvis.asked is None
+    say("Jarvis, stop.")
+    jarvis.asked = asked_back()
+    assert say("Jarvis, phone battery") == ears.jarvis_phone.NOT_HERE and sent == []
+    jarvis.asked = asked_back()
+    say("Jarvis, the second one.")
+    assert len(sent) == 1 and 'The user answers: "the second one"' in sent[0], "an answer is still an answer"
+    for said in ("learn my voice", "Listen to everyone.", "call Ravi", "read my notifications", "cut here and play"):
+        assert ears.in_english(said), said
+    for said in ("yes", "the second one", "Ravi", "Notepad", ""):
+        assert not ears.in_english(said), said
+    assert not ears.Jarvis.perhaps_telugu("Jarvis, learn my voice.", 0.9, True), (
+        "plain English: not looked at in Telugu"
+    )
+    assert ears.Jarvis.perhaps_telugu("Jarvis, learn my voice.", 0.6, True)
 
 
 def test_a_busy_pc_does_not_hold_a_request_up_for_the_voice(monkeypatch, tmp_path):

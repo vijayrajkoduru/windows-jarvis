@@ -216,6 +216,26 @@ def as_command(cmd: str) -> str:
     return _NO_IN.sub(r"\1 in \2", _GO_BACK.sub("go to ", _SAID.sub(r"\1 side", cmd)))
 
 
+def ours(cmd: str) -> bool:
+    """A whole English request that JARVIS does itself: about the user's
+    voice, the phone, a message, the notifications, an edit in Resolve."""
+    cmd = cmd.strip().strip(" .,!?;:")
+    if not cmd:
+        return False
+    if jarvis_speaker.asked(cmd) or jarvis_online.asked(cmd) is not None or jarvis_phone.asked(cmd):
+        return True
+    if jarvis_notices.wants(cmd) or jarvis_people.wanted(cmd):
+        return True
+    edit = jarvis_resolve.asked(cmd)
+    return bool(edit and not edit.bare) or len(jarvis_resolve.chain(cmd) or []) > 1
+
+
+def in_english(cmd: str) -> bool:
+    """A command word at its start, or a whole request JARVIS knows: plain
+    English, and a request of its own, not an answer to what was asked back."""
+    return bool(ENGLISH.match(cmd) or ours(cmd))
+
+
 def looped(text: str) -> bool:
     """Whisper went round in circles: one sentence three times or more. It
     does that on unclear sound, and the sentence may never have been said."""
@@ -1011,7 +1031,7 @@ class Jarvis:
         if not (m or for_him or looped(text) or PERHAPS.match(text)):
             return False
         cmd = (m[1] if m else text).strip(" .,!?;:")
-        return not (sure >= SURE and ENGLISH.match(cmd)) or looped(text)
+        return not (sure >= SURE and in_english(cmd)) or looped(text)
 
     def read_ahead(self, pcm16: np.ndarray, called: bool, waiting: bool, mine: bool = False) -> Ahead:
         """Read what was said so far, beside the listener, and say how long a
@@ -1178,7 +1198,7 @@ class Jarvis:
         self.request += 1
         answers, self.asked = self.asked, None
         # "The second one" is an answer; "open Notepad" is a new request.
-        own = ENGLISH.match(cmd) or self.in_telugu and not jarvis_telugu.is_telugu(said)
+        own = in_english(cmd) or self.in_telugu and not jarvis_telugu.is_telugu(said)
         if answers and kind == "task" and now < answers[2] and not own:
             self.ask_app(kind, f'{answers[0]}\n(You asked: "{answers[1]}" The user answers: "{cmd}")', said)
             return what

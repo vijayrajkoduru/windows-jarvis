@@ -45,8 +45,11 @@ UNEVEN = 0.4  # samples less alike than this are not one voice in a quiet room
 SHORT_S, EASIER = 1.5, 0.05  # a short request tells less: a little less is asked of it
 NAME_FLOOR = 0.15  # the name spotter is never told to speak up sooner than this
 
+# "love my voice" is how Whisper wrote "learn my voice" the first time he said it.
 _LEARN = re.compile(
-    r"^(?:please\s+)?(?:learn|remember|record|train(?:\s+on)?|get\s+to\s+know)\s+my\s+voice\W*$", re.IGNORECASE
+    r"^(?:please\s+)?(?:learn|learned|lern|love|remember|record|train(?:\s+on)?|get\s+to\s+know)\s+my\s+voice"
+    r"(?:\s+(?:now|please|again|from\s+(?:the|this|my)\s+(?:pc|computer|laptop|mic|microphone)))?\W*$",
+    re.IGNORECASE,
 )
 _ONLY = re.compile(
     r"^(?:please\s+)?(?:only\s+listen\s+to\s+(?:me|my\s+voice)|(?:listen|obey)\s+only\s+(?:to\s+)?(?:me|my\s+voice)|"
