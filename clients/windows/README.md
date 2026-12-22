@@ -353,9 +353,18 @@ in the menu bar. It has no console window.
   and made by exactly that publisher (WinVerifyTrust, the whole chain checked
   for revocation). The app then starts Windows Installer and quits, with its
   brain, so their files can be replaced; the installer's last page starts it
-  again. Links it opens are GitHub pages over HTTPS only. This build ships no
-  update key (`src/freefall/update_keys.json` is empty), so for now the check
-  says that and offers the releases page.
+  again. Links it opens are GitHub pages over HTTPS only. The releases asked
+  for are this project's (`FEED_REPO` in `src/freefall/update.py`), and the
+  key is this project's own (`src/freefall/update_keys.json`, public half).
+  Its private half is in Windows Credential Manager of the PC that makes the
+  releases (`JARVIS:UPDATE_SIGNING_KEY`) and nowhere else, not on GitHub.
+  `python packaging/sign_update.py sign --msi Freefall-windows-x64.msi
+  --version 0.4.0` writes `freefall-update.json` and its `.sig` beside the
+  MSI, after proving that a build accepts them; upload both to the release
+  with the MSI. `sign_update.py backup --to <file>` makes the copy to keep:
+  without the key no later update can be signed. A JARVIS built before
+  2026-12-23 has no key: it says so, offers the releases page, and has to be
+  replaced by hand once.
 - **Signing out, shutting down, or an installer that needs its files**
   (Restart Manager) ends the session and the brain first. An installer that
   closed the app starts it again afterwards.
