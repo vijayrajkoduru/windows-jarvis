@@ -226,6 +226,19 @@ in the menu bar. It has no console window.
   question. The package takes 20 s to load on a quiet PC and over 2 minutes on
   a busy one, so it is loaded in the background at start and questions go to
   the app until it is in ("quick answers are ready" in the log).
+- **Messages and mail** (`jarvis/jarvis_people.py`): "Jarvis, send a WhatsApp
+  message to Ravi saying I will be late", "message Ravi that ...", "send an
+  email to Ravi about the invoice saying it is paid". JARVIS writes it and
+  the user sends it: the chat opens in WhatsApp in the browser
+  (`web.whatsapp.com/send`), the mail in the PC's mail program (`mailto:`),
+  with the text in it; JARVIS reads it back, and it goes only on "Jarvis,
+  send it" within 3 minutes, and only while that window is in front (Enter
+  in the chat, Ctrl+Enter in a mail). "Jarvis, don't send it" or "stop"
+  leaves it written and unsent. Who is who is in
+  `%LOCALAPPDATA%\JARVIS\people.json`, by hand or by voice: "Jarvis, Ravi's
+  number is 98765 43210" (10 digits get 91 in front), "Jarvis, Ravi's email
+  is ravi at example dot com"; JARVIS says back what it kept. English only.
+  Not yet tried with a real chat or a real mail.
 - **Editing in DaVinci Resolve** (`jarvis/jarvis_resolve.py`), only while
   Resolve is the window in front: each request presses the key Resolve itself
   has for it in its default keyboard layout (Blackmagic's shortcut sheet), so

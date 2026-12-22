@@ -57,6 +57,7 @@ import jarvis_habits
 import jarvis_links
 import jarvis_morning
 import jarvis_name
+import jarvis_people
 import jarvis_quiet
 import jarvis_resolve
 import jarvis_telugu
@@ -825,6 +826,7 @@ class Jarvis:
         self.modes = jarvis_habits.Modes(HOME / "modes.json")
         self.files = jarvis_files.Files(HOME / "folders.json")
         self.morning = jarvis_morning.Morning(HOME / "city.txt")
+        self.people = jarvis_people.People(HOME / "people.json")
         self.telugu_voice = jarvis_voice.Telugu(HOME / "telugu-voice.json")
         self.in_telugu = False  # the last request was
         self.typing: tuple[int, str] | None = None  # the window that is dictated into, and the language
@@ -1120,7 +1122,9 @@ class Jarvis:
             cmd = said = self.last
         elif kind == "task":
             self.last = cmd
-        if kind == "task" and (self.edit(cmd) or self.daily(cmd, said) or self.at_once(cmd)):
+        if kind == "stop":
+            self.people.written = None  # what was written is not sent on a later "send it"
+        if kind == "task" and (self.letter(cmd) or self.edit(cmd) or self.daily(cmd, said) or self.at_once(cmd)):
             return what
         if kind == "task" and (self.use_screen(cmd) or self.full_screen(cmd) or self.place_window(cmd)):
             return what
@@ -1177,6 +1181,27 @@ class Jarvis:
         self.spoke_until = 0.0
         self.ask_app("task", cmd, said)
         self.quiet.release(self.resume)
+
+    def letter(self, cmd: str) -> bool:
+        """A message or a mail: JARVIS writes it and reads it back, and it
+        goes on "send it" only (jarvis_people.py). False: not about one."""
+        if kept := self.people.learn(cmd):
+            return self.tell(kept)
+        send, written = jarvis_people.sends(cmd), self.people.waiting()
+        if send is not None and written:
+            if not send:
+                self.people.written = None
+                return self.tell("Not sent. It is still written there", aloud=False)
+            desktop = jarvis_windows.Desktop()
+            front = desktop.user32.GetForegroundWindow()
+            if not front or not jarvis_people.is_it(written.kind, *desktop.names(front)):
+                where = "WhatsApp" if written.kind == "chat" else "the mail"
+                return self.tell(f"Bring {where} in front, then say: Jarvis, send it")
+            self.people.written = None
+            jarvis_resolve.press(jarvis_resolve.Edit("send", jarvis_people.keys(written.kind)))
+            return self.tell(f"Sent to {written.who}", aloud=False)
+        wanted = jarvis_people.wanted(cmd)
+        return self.tell(self.people.write(wanted)) if wanted else False
 
     def edit(self, cmd: str) -> bool:
         """An edit in DaVinci Resolve, done with Resolve's own key for it

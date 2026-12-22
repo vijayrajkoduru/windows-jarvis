@@ -31,6 +31,7 @@ def nothing_of_this_pc(tmp_path, monkeypatch):
     monkeypatch.setattr(ears.jarvis_answers, "SETTINGS", tmp_path / "no-settings.json")  # no model: no request
     monkeypatch.setattr(ears.jarvis_resolve, "in_front", lambda desktop: False)  # never a key into his editor
     monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit, **how: None)
+    monkeypatch.setattr(ears.jarvis_people, "open_link", lambda url: None)  # never his browser or his mail
 
 
 class FakeSign(ears.NoSign):
@@ -2495,3 +2496,136 @@ def test_resolve_is_in_front_when_its_program_has_the_keyboard():
     assert IN_FRONT(Desktop(7, "Resolve")) is True
     assert IN_FRONT(Desktop(7, "msedge")) is False
     assert IN_FRONT(Desktop(0, "Resolve")) is False, "no window in front"
+
+
+@pytest.mark.parametrize(
+    "said, number",
+    [
+        ("98765 43210", "919876543210"),
+        ("9876543210.", "919876543210"),
+        ("nine eight seven six five, four three two one zero", "919876543210"),
+        ("double nine 8 triple seven 6 5 4 3", "919987776543"),
+        ("plus 91 98765 43210", "919876543210"),
+        ("09876543210", "919876543210"),
+        ("1 415 555 2671", "14155552671"),
+        ("98765", ""),
+        ("call him tomorrow", ""),
+    ],
+)
+def test_a_phone_number_said_aloud_is_written_the_way_whatsapp_wants_it(said, number):
+    assert ears.jarvis_people.phone(said) == number
+
+
+def test_a_mail_address_said_aloud_is_put_together():
+    address = ears.jarvis_people.address
+    assert address("ravi at example dot com") == "ravi@example.com"
+    assert address("Ravi.Kumar@Example.co.in.") == "ravi.kumar@example.co.in"
+    assert address("ravi kumar at the rate example dot com") == "ravikumar@example.com"
+    assert address("ravi example com") == ""
+
+
+@pytest.mark.parametrize(
+    "said, kind, who, text, about",
+    [
+        ("send a WhatsApp message to Ravi saying I will be late", "chat", "Ravi", "I will be late", ""),
+        ("Send a message to Ravi Kumar, I will be late.", "chat", "Ravi Kumar", "I will be late", ""),
+        ("please message Ravi that the video is ready", "chat", "Ravi", "the video is ready", ""),
+        ("WhatsApp Anu: call me", "chat", "Anu", "call me", ""),
+        ("tell Ravi on WhatsApp that I am coming", "chat", "Ravi", "I am coming", ""),
+        ("send a message to Ravi on WhatsApp saying that lunch is ready", "chat", "Ravi", "lunch is ready", ""),
+        ("send a message to Ravi", "chat", "Ravi", "", ""),
+        ("open the chat with Ravi", "chat", "Ravi", "", ""),
+        ("send an email to Ravi about the invoice saying it is paid", "mail", "Ravi", "it is paid", "the invoice"),
+        ("email Ravi saying thank you", "mail", "Ravi", "thank you", ""),
+        ("write a mail to Ravi", "mail", "Ravi", "", ""),
+    ],
+)
+def test_a_message_or_a_mail_is_understood(said, kind, who, text, about):
+    assert ears.jarvis_people.wanted(said) == ears.jarvis_people.Letter(kind, who, text, about)
+
+
+@pytest.mark.parametrize(
+    "said", ["open WhatsApp", "send it", "read my messages", "what is a message", "open my mail", "tell me a story"]
+)
+def test_what_is_no_message_is_left_alone(said):
+    assert ears.jarvis_people.wanted(said) is None
+
+
+def test_people_are_kept_in_a_file_and_a_message_waits_to_be_sent(tmp_path, monkeypatch):
+    people_of, opened = ears.jarvis_people, []
+    monkeypatch.setattr(people_of, "open_link", opened.append)
+    people = people_of.People(tmp_path / "people.json")
+    letter = people_of.Letter("chat", "Ravi", "I will be late")
+    assert people.write(letter) == "I have no WhatsApp number for Ravi. Say: Ravi's number is, and the number"
+    assert opened == [] and people.waiting() is None
+    assert people.learn("Ravi Kumar's number is 98765 43210") == "Saved. Ravi Kumar: 98765 43210"
+    assert people.learn("Ravi Kumar's email is ravi at example dot com.") == "Saved. Ravi Kumar: ravi@example.com"
+    assert people.learn("Anu's number is seven") == "I did not get Anu's number. Say it again, slowly"
+    assert people.learn("what is Ravi's number") == ""
+    assert people.all() == {"ravi kumar": {"name": "Ravi Kumar", "phone": "919876543210", "mail": "ravi@example.com"}}
+    assert people.write(letter, now=100.0) == "For Ravi Kumar: I will be late. Say: Jarvis, send it"
+    assert opened == ["https://web.whatsapp.com/send?phone=919876543210&text=I%20will%20be%20late"]
+    assert people.waiting(now=100.0 + people_of.SEND_S - 1) == letter
+    assert people.waiting(now=100.0 + people_of.SEND_S + 1) is None, "too long ago: nothing is sent"
+    mail = people_of.Letter("mail", "ravi", "it is paid & done", "the invoice")
+    assert people.write(mail).startswith("For Ravi Kumar: it is paid")
+    assert opened[-1] == "mailto:ravi@example.com?subject=the%20invoice&body=it%20is%20paid%20%26%20done"
+    assert people.write(people_of.Letter("chat", "Ravi lunch is ready", "")).startswith(
+        "For Ravi Kumar: lunch is ready"
+    )
+    assert people.write(people_of.Letter("chat", "ravi", "")) == "The chat with Ravi Kumar is open"
+    people.learn("Ravi Teja's number is 91234 56789")
+    assert people.find("ravi") is None, "two of that name: neither"
+    assert people.find("teja")["phone"] == "919123456789"
+
+
+def test_send_it_sends_only_what_was_written_and_only_in_its_own_window(monkeypatch):
+    is_it, keys, sends = ears.jarvis_people.is_it, ears.jarvis_people.keys, ears.jarvis_people.sends
+    assert is_it("chat", "(2) WhatsApp - Microsoft Edge", "msedge") and not is_it("chat", "YouTube - Edge", "msedge")
+    assert is_it("mail", "the invoice - Message (HTML)", "OUTLOOK") and is_it("mail", "New mail", "olk")
+    assert not is_it("mail", "DaVinci Resolve", "Resolve")
+    assert keys("chat") == (0x0D,) and keys("mail") == (0x11, 0x0D)
+    assert sends("send it") is True and sends("Yes, send the message now.") is True and sends("send") is True
+    assert sends("don't send it") is False and sends("cancel it") is False
+    assert sends("send a message to Ravi") is None and sends("open Notepad") is None
+
+    front, pressed, opened, spoken = ["YouTube - Edge", "msedge"], [], [], []
+
+    class Desktop:
+        user32 = type("U", (), {"GetForegroundWindow": staticmethod(lambda: 5)})
+
+        def names(self, hwnd):
+            return tuple(front)
+
+    monkeypatch.setattr(win, "Desktop", Desktop)
+    monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit: pressed.append(edit.keys))
+    monkeypatch.setattr(ears.jarvis_people, "open_link", opened.append)
+    monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: spoken.append(text) or True)
+    monkeypatch.setattr(ears, "control", lambda op, **args: {"value": "ok"})
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    sign = FakeSign()
+    jarvis = ears.Jarvis(sign=sign, telugu=Telugu())
+
+    def say(text):
+        monkeypatch.setattr(ears, "transcribe", lambda pcm: (text, 0.9))
+        jarvis.spoke_until = 0.0
+        jarvis.hear(None)
+        return sign.seen[-1][1]
+
+    assert say("Jarvis, Ravi's number is 98765 43210") == "Saved. Ravi: 98765 43210"
+    assert say("Jarvis, send it") != "Sent to Ravi" and pressed == [], "nothing is written: nothing is sent"
+    assert say("Jarvis, send a WhatsApp message to Ravi saying I will be late") == (
+        "For Ravi: I will be late. Say: Jarvis, send it"
+    )
+    assert opened == ["https://web.whatsapp.com/send?phone=919876543210&text=I%20will%20be%20late"]
+    assert spoken[-1] == "For Ravi: I will be late. Say: Jarvis, send it", "read back before it goes"
+    assert say("Jarvis, send it") == "Bring WhatsApp in front, then say: Jarvis, send it" and pressed == []
+    front[0] = "WhatsApp - Microsoft Edge"
+    assert say("Jarvis, send it") == "Sent to Ravi" and pressed == [(0x0D,)]
+    assert say("Jarvis, send it") != "Sent to Ravi" and pressed == [(0x0D,)], "sent once"
+    say("Jarvis, message Ravi that I am here")
+    assert say("Jarvis, don't send it") == "Not sent. It is still written there"
+    say("Jarvis, message Ravi that I am here")
+    say("Jarvis, stop")
+    assert jarvis.people.waiting() is None and pressed == [(0x0D,)], "after stop nothing is sent"
