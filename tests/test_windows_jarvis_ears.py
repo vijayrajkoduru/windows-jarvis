@@ -16,6 +16,7 @@ ears = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ears)
 win = ears.jarvis_windows
 quiets, names_heard, np = ears.jarvis_quiet, ears.jarvis_name, ears.np
+PRESS, IN_FRONT = ears.jarvis_resolve.press, ears.jarvis_resolve.in_front  # the real ones: no test may use them live
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +29,8 @@ def nothing_of_this_pc(tmp_path, monkeypatch):
     monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: True)
     monkeypatch.setattr(ears.jarvis_files, "own_folders", lambda: [])
     monkeypatch.setattr(ears.jarvis_answers, "SETTINGS", tmp_path / "no-settings.json")  # no model: no request
+    monkeypatch.setattr(ears.jarvis_resolve, "in_front", lambda desktop: False)  # never a key into his editor
+    monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit, **how: None)
 
 
 class FakeSign(ears.NoSign):
@@ -2351,3 +2354,144 @@ def test_a_plain_question_is_answered_aloud_and_another_goes_to_the_app(monkeypa
     assert len(asked) == 2 and sent == [("run_task", "what does that message say")], (
         "about the screen: never asked here"
     )
+
+
+@pytest.mark.parametrize(
+    "said, done, keys, times",
+    [
+        ("Cut here.", "Cut here", (0x11, 0x42), 1),
+        ("cut", "Cut here", (0x11, 0x42), 1),
+        ("please split this clip", "Cut here", (0x11, 0x42), 1),
+        ("delete this clip", "Delete and close the gap", (0x10, 0x08), 1),
+        ("delete it", "Delete and close the gap", (0x10, 0x08), 1),
+        ("ripple delete", "Delete and close the gap", (0x10, 0x08), 1),
+        ("delete this clip and leave the gap", "Delete, the gap stays", (0x08,), 1),
+        ("trim the start", "Trim the start", (0x10, 0xDB), 1),
+        ("trim the end of this clip", "Trim the end", (0x10, 0xDD), 1),
+        ("ripple trim the start", "Trim the start, close the gap", (0x11, 0x10, 0xDB), 1),
+        ("trim the end and close the gap", "Trim the end, close the gap", (0x11, 0x10, 0xDD), 1),
+        ("play", "Play", (0x20,), 1),
+        ("play the timeline", "Play", (0x20,), 1),
+        ("pause", "Pause", (0x4B,), 1),
+        ("play backwards", "Play backwards", (0x4A,), 1),
+        ("go to the beginning", "Start of the timeline", (0x24,), 1),
+        ("go to the end of the timeline", "End of the timeline", (0x23,), 1),
+        ("next clip", "Next clip", (0x28,), 1),
+        ("go to the previous cut", "Previous clip", (0x26,), 1),
+        ("forward 5 seconds", "Forward 5 seconds", (0x10, 0x27), 5),
+        ("go back ten seconds", "Back 10 seconds", (0x10, 0x25), 10),
+        ("back a second", "Back 1 second", (0x10, 0x25), 1),
+        ("forward 900 seconds", "Forward 60 seconds", (0x10, 0x27), 60),
+        ("next frame", "Forward 1 frame", (0x27,), 1),
+        ("3 frames back", "Back 3 frames", (0x25,), 3),
+        ("select this clip", "Select the clip", (0x10, 0x56), 1),
+        ("select everything after here", "Select everything after here", (0x12, 0x59), 1),
+        ("mark in", "In point", (0x49,), 1),
+        ("set the out point here", "Out point", (0x4F,), 1),
+        ("clear in and out", "Clear in and out", (0x12, 0x58), 1),
+        ("add a marker", "Marker", (0x4D,), 1),
+        ("add a transition", "Transition", (0x11, 0x54), 1),
+        ("redo", "Redo", (0x11, 0x10, 0x5A), 1),
+        ("zoom in", "Zoom in", (0x11, 0xBB), 1),
+        ("zoom out", "Zoom out", (0x11, 0xBD), 1),
+        ("show me the whole timeline", "The whole timeline", (0x10, 0x5A), 1),
+        ("blade tool", "Blade tool", (0x42,), 1),
+        ("switch to the pointer", "Pointer tool", (0x41,), 1),
+        ("trim mode", "Trim tool", (0x54,), 1),
+        ("turn off snapping", "Snapping on or off", (0x4E,), 1),
+        ("disable this clip", "Clip on or off", (0x44,), 1),
+        ("append to the end", "Append at the end", (0x10, 0x7B), 1),
+        ("new timeline", "New timeline", (0x11, 0x4E), 1),
+        ("import media", "Import", (0x11, 0x49), 1),
+        ("go to the color page", "Color page", (0x10, 0x36), 1),
+        ("open the edit page", "Edit page", (0x10, 0x34), 1),
+        ("cut page", "Cut page", (0x10, 0x33), 1),
+        ("fair light page", "Fairlight page", (0x10, 0x37), 1),
+        ("deliver page", "Deliver page", (0x10, 0x38), 1),
+    ],
+)
+def test_an_edit_said_aloud_is_the_key_davinci_resolve_has_for_it(said, done, keys, times):
+    edit = ears.jarvis_resolve.asked(said)
+    assert (edit.done, edit.keys, edit.times) == (done, keys, times)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "cut the selected clip",  # the clipboard's cut, as in every program
+        "open Notepad",
+        "play a song",
+        "play the video",
+        "pause the video",
+        "delete the file",
+        "trim",
+        "normal",
+        "go to the last page",
+        "cut here and then add a transition and play it",
+        "what is a transition",
+        "forward",
+    ],
+)
+def test_what_is_not_an_edit_is_left_to_the_rest_of_jarvis(said):
+    assert ears.jarvis_resolve.asked(said) is None
+
+
+def test_the_keys_are_pressed_together_with_their_scan_codes_and_let_go_in_reverse(monkeypatch):
+    resolve, sent = ears.jarvis_resolve, []
+
+    class Keyboard:
+        @staticmethod
+        def MapVirtualKeyW(code, kind):
+            return code + 1000
+
+        @staticmethod
+        def keybd_event(code, scan, flags, extra):
+            sent.append((code, scan, flags))
+
+    monkeypatch.setattr(resolve.time, "sleep", lambda s: sent.append(s))
+    PRESS(resolve.Edit("Back 2 seconds", (0x10, 0x25), 2), user32=Keyboard, between=0.5)
+    once = [(0x10, 1016, 0), (0x25, 1037, 1), (0x25, 1037, 3), (0x10, 1016, 2)]  # the arrow is an extended key
+    assert sent == [*once, 0.5, *once]
+
+
+def test_davinci_resolve_is_edited_by_voice_only_while_it_is_in_front(monkeypatch):
+    pressed = []
+    monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit: pressed.append((edit.keys, edit.times)))
+    _, sent, seen = hear(monkeypatch, "Jarvis, redo.")
+    assert pressed == [], "another window is in front: no key of Resolve's"
+    monkeypatch.setattr(ears.jarvis_resolve, "in_front", lambda desktop: True)
+    states, sent, seen = hear(monkeypatch, "Jarvis, cut here.", "Jarvis, forward 5 seconds", "Jarvis, again")
+    assert pressed == [((0x11, 0x42), 1), ((0x10, 0x27), 5), ((0x10, 0x27), 5)] and sent == [], "not to the app"
+    assert seen[-3:] == [
+        ("sent", "Resolve: Cut here"),
+        ("sent", "Resolve: Forward 5 seconds"),
+        ("sent", "Resolve: Forward 5 seconds"),
+    ]
+    _, sent, _ = hear(monkeypatch, "Jarvis, open Notepad.")
+    assert sent == [("run_task", "open Notepad")] and len(pressed) == 3, "everything else as before"
+
+
+def test_play_alone_is_for_the_song_that_waits_not_for_resolve(monkeypatch):
+    pressed = []
+    monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit: pressed.append(edit.keys))
+    monkeypatch.setattr(ears.jarvis_resolve, "in_front", lambda desktop: True)
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu())
+    jarvis.quiet.paused = True
+    assert jarvis.edit("play") is False and pressed == []
+    assert jarvis.edit("play the timeline") is True and pressed == [(0x20,)]
+    jarvis.quiet.paused = False
+    assert jarvis.edit("play") is True and pressed == [(0x20,), (0x20,)]
+
+
+def test_resolve_is_in_front_when_its_program_has_the_keyboard():
+    class Desktop:
+        def __init__(self, front, program):
+            self.user32 = type("U", (), {"GetForegroundWindow": staticmethod(lambda: front)})
+            self.program = program
+
+        def names(self, hwnd):
+            return "a project", self.program
+
+    assert IN_FRONT(Desktop(7, "Resolve")) is True
+    assert IN_FRONT(Desktop(7, "msedge")) is False
+    assert IN_FRONT(Desktop(0, "Resolve")) is False, "no window in front"

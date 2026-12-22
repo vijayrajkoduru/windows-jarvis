@@ -58,6 +58,7 @@ import jarvis_links
 import jarvis_morning
 import jarvis_name
 import jarvis_quiet
+import jarvis_resolve
 import jarvis_telugu
 import jarvis_videos
 import jarvis_voice
@@ -1119,7 +1120,7 @@ class Jarvis:
             cmd = said = self.last
         elif kind == "task":
             self.last = cmd
-        if kind == "task" and (self.daily(cmd, said) or self.at_once(cmd)):
+        if kind == "task" and (self.edit(cmd) or self.daily(cmd, said) or self.at_once(cmd)):
             return what
         if kind == "task" and (self.use_screen(cmd) or self.full_screen(cmd) or self.place_window(cmd)):
             return what
@@ -1176,6 +1177,19 @@ class Jarvis:
         self.spoke_until = 0.0
         self.ask_app("task", cmd, said)
         self.quiet.release(self.resume)
+
+    def edit(self, cmd: str) -> bool:
+        """An edit in DaVinci Resolve, done with Resolve's own key for it
+        (jarvis_resolve.py). False: not one, or Resolve is not in front."""
+        edit = jarvis_resolve.asked(cmd)
+        if not edit or edit.bare and getattr(self.quiet, "paused", False):
+            return False  # "play" while a song waits for JARVIS: the song
+        if not jarvis_resolve.in_front(jarvis_windows.Desktop()):
+            return False
+        threading.Thread(target=jarvis_resolve.press, args=(edit,), daemon=True).start()
+        self.sign.show("sent", f"Resolve: {edit.done}")
+        beep("sent")
+        return True
 
     def tell(self, text: str, aloud: bool = True) -> bool:
         """Answer the user, on the sign and aloud."""

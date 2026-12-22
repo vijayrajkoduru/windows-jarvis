@@ -226,6 +226,25 @@ in the menu bar. It has no console window.
   question. The package takes 20 s to load on a quiet PC and over 2 minutes on
   a busy one, so it is loaded in the background at start and questions go to
   the app until it is in ("quick answers are ready" in the log).
+- **Editing in DaVinci Resolve** (`jarvis/jarvis_resolve.py`), only while
+  Resolve is the window in front: each request presses the key Resolve itself
+  has for it in its default keyboard layout (Blackmagic's shortcut sheet), so
+  it is done at once. "Cut here" (Ctrl+B), "delete this clip" (closes the
+  gap) or "... and leave the gap", "trim the start", "trim the end", "ripple
+  trim the start", "play", "pause", "play backwards", "go to the beginning",
+  "next clip", "previous clip", "forward 5 seconds", "back 10 seconds", "next
+  frame", "3 frames back", "select this clip", "select everything after
+  here", "mark in", "mark out", "clear in and out", "add a marker", "add a
+  transition", "redo" (Ctrl+Shift+Z there, not Ctrl+Y), "zoom in", "zoom
+  out", "show me the whole timeline", "blade tool", "pointer", "trim mode",
+  "snapping", "disable this clip", "insert", "overwrite", "append to the
+  end", "new timeline", "new bin", "import media", and the pages: "go to the
+  color page", "edit page", "cut page", "deliver page". "Again" repeats the
+  last one. "Play" alone, while a song waits for JARVIS, is for the song;
+  "play the timeline" is always Resolve. The keys go to whatever in Resolve
+  has the keyboard, so with the cursor in a text box a letter is typed
+  there; with another layout chosen in Resolve the keys are not these. Not
+  yet tried in a real Resolve window.
 - **The window in front, without a model**: "select all", "copy this",
   "paste", "cut", "undo", "redo", "save", and "delete them" after "select
   all"; "open the recycle bin" and "empty the recycle bin", which deletes for
