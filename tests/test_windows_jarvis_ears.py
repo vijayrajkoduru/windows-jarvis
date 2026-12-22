@@ -33,6 +33,11 @@ def nothing_of_this_pc(tmp_path, monkeypatch):
     monkeypatch.setattr(ears.jarvis_resolve, "press", lambda edit, **how: None)
     monkeypatch.setattr(ears.jarvis_notices, "PATH", tmp_path / "no-notifications.db")  # never his own
     monkeypatch.setattr(ears.jarvis_people, "open_link", lambda url: None)  # never his browser or his mail
+    monkeypatch.setattr(
+        ears.jarvis_phone, "run", lambda args, timeout=8.0: "List of devices attached\n"
+    )  # nor his phone
+    no_key = ears.jarvis_online.Online(tmp_path / "internet.json", key=lambda: "")
+    monkeypatch.setattr(ears, "online", no_key)  # no sound of a test goes to the internet
 
 
 class FakeSign(ears.NoSign):
@@ -1551,10 +1556,11 @@ def followed(monkeypatch, blocks, name_at=0, spots=True, near=0.0, waiting=False
     it once it is read."""
     jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu(), quiet=Held())
     jarvis.read_s = read_s
-    followed.read = []
+    followed.read, followed.mine = [], []
 
-    def read_ahead(pcm, called, waits):
+    def read_ahead(pcm, called, waits, mine=False):
         followed.read.append(round(len(pcm) / 16000, 1))
+        followed.mine.append(mine)
         ahead = ears.Ahead(ears.Sentence(pcm, None))
         ahead.end = ends
         return ahead
@@ -1594,6 +1600,16 @@ def test_only_what_sounds_like_the_name_is_read(monkeypatch, near, waiting, read
     taken = followed(monkeypatch, blocks_of((1, 5), (2, 3000), (2, 5)), near=near, waiting=waiting)
     assert taken == [(pytest.approx(2.6, abs=0.2), False)] * read
     assert followed.sign == ([("hearing", "Listening\u2026")] if waiting else []), "the sign stays as it is"
+
+
+def test_only_a_sentence_that_is_for_jarvis_may_be_read_on_the_internet(monkeypatch):
+    said = ((1, 5), (2, 3000), (2, 5))
+    followed(monkeypatch, blocks_of(*said), near=0.2)
+    assert followed.mine == [False], "it sounded like the name: nobody read the name in it yet"
+    followed(monkeypatch, blocks_of(*said), waiting=True)
+    assert followed.mine == [True], "JARVIS waits for it"
+    followed(monkeypatch, blocks_of((1, 5), (20, 3000), (2, 3000), (2, 5)), name_at=21)
+    assert followed.mine == [True], "the name was read in it"
 
 
 def test_a_sentence_ends_as_soon_as_its_words_say_so(monkeypatch):
@@ -2763,3 +2779,473 @@ def test_jarvis_reads_the_notifications_out_and_then_only_the_new_ones(monkeypat
     assert spoken[-1] == "1 new notification. WhatsApp, Ravi: I am coming"
     assert say("Jarvis, any new messages?") == "No new notifications", "already read out"
     assert say("Jarvis, read all my notifications") == "1 notification. WhatsApp, Ravi: I am coming"
+
+
+@pytest.mark.parametrize(
+    "said, what, who, text, app",
+    [
+        ("call Ravi", "call", "Ravi", "", ""),
+        ("Call Ravi Kumar on my phone.", "call", "Ravi Kumar", "", ""),
+        ("make a call to 98765 43210", "call", "98765 43210", "", ""),
+        ("hang up", "end", "", "", ""),
+        ("end the call", "end", "", "", ""),
+        ("answer the call", "answer", "", "", ""),
+        ("phone battery", "battery", "", "", ""),
+        ("what is my phone's battery level", "battery", "", "", ""),
+        ("open WhatsApp on my phone", "open", "", "", "WhatsApp"),
+        ("open the V Camera app on my phone", "open", "", "", "V Camera"),
+        ("take a photo on my phone", "photo", "", "", ""),
+        ("take a screenshot of my phone", "shot", "", "", ""),
+        ("volume up on my phone", "up", "", "", ""),
+        ("phone volume down", "down", "", "", ""),
+        ("mute my phone", "mute", "", "", ""),
+        ("lock my phone", "lock", "", "", ""),
+        ("wake up my phone", "wake", "", "", ""),
+        ("pause the music on my phone", "pause", "", "", ""),
+        ("next song on my phone", "next", "", "", ""),
+        ("go back on my phone", "back", "", "", ""),
+        ("send an SMS to Ravi saying I am late", "sms", "Ravi", "I am late", ""),
+        ("type hello there on my phone", "type", "", "hello there", ""),
+        ("connect my phone without the cable", "wifi", "", "", ""),
+        ("is my phone connected", "status", "", "", ""),
+    ],
+)
+def test_a_request_for_the_phone_is_understood(said, what, who, text, app):
+    assert ears.jarvis_phone.asked(said) == ears.jarvis_phone.Ask(what, who, text, app)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "open WhatsApp",
+        "volume up",
+        "lock my computer",
+        "call it a day",
+        "take a screenshot",
+        "pause the video",
+        "cut here",
+    ],
+)
+def test_what_is_for_the_pc_is_not_done_on_the_phone(said):
+    assert ears.jarvis_phone.asked(said) is None
+
+
+class Adb:
+    """The phone's side: what was run, and what it answers."""
+
+    def __init__(self, devices="emulator-5554\tdevice\nR58M12ABC\tdevice\n", replies=None, fails=None):
+        self.devices, self.replies, self.fails, self.ran = devices, replies or {}, fails, []
+
+    def __call__(self, args, timeout=8.0):
+        if self.fails:
+            raise self.fails
+        self.ran.append(args)
+        if args == ["devices"]:
+            return "List of devices attached\n" + self.devices
+        if args[0] == "connect":
+            self.devices = f"{args[1]}\tdevice\n"
+            return "connected"
+        return next((reply for part, reply in self.replies.items() if part in args[-1]), "")
+
+    def shells(self):
+        return [args[-1] for args in self.ran if "shell" in args]
+
+
+def test_the_phone_does_what_is_asked_and_an_emulator_is_never_touched(monkeypatch, tmp_path):
+    phones = ears.jarvis_phone
+    people = ears.jarvis_people.People(tmp_path / "people.json")
+    people.learn("Ravi's number is 98765 43210")
+    phone = phones.Phone(tmp_path / "phone.json")
+    adb = Adb(replies={"dumpsys battery": "  level: 81\n", "pm list": "package:com.vijju.vcamera\npackage:com.x.y\n"})
+    monkeypatch.setattr(phones, "run", adb)
+    do = lambda said: phone.do(phones.asked(said), people, wait=lambda s: None)  # noqa: E731
+    assert do("call Ravi") == "Calling Ravi"
+    assert adb.ran[-1] == ["-s", "R58M12ABC", "shell", "am start -a android.intent.action.CALL -d tel:+919876543210"]
+    assert all(args[1] != "emulator-5554" for args in adb.ran if args[0] == "-s"), "never the emulator"
+    assert do("call 91234 56789") == "Calling 91234 56789" and adb.shells()[-1].endswith("tel:+919123456789")
+    assert do("call Anu") == "I have no number for Anu. Say: Anu's number is, and the number"
+    assert do("hang up") == "The call is ended" and adb.shells()[-1] == "input keyevent 6"
+    assert do("phone battery") == "The phone's battery is at 81 percent"
+    assert do("open WhatsApp on my phone") == "WhatsApp is open on the phone"
+    assert adb.shells()[-1] == "monkey -p com.whatsapp 1"
+    assert do("open camera on my phone") and adb.shells()[-1] == "am start -a android.media.action.STILL_IMAGE_CAMERA"
+    assert do("open V Camera on my phone") == "V Camera is open on the phone"
+    assert adb.shells()[-1] == "monkey -p com.vijju.vcamera 1", "found among the phone's own apps"
+    assert do("open Zomato on my phone") == "I do not find Zomato on the phone"
+    assert do("take a photo on my phone") == "Photo taken, if the phone was unlocked"
+    assert adb.shells()[-3:] == [
+        "input keyevent 224",
+        "am start -a android.media.action.STILL_IMAGE_CAMERA",
+        "input keyevent 27",
+    ]
+    assert do("type it's here; rm -rf / on my phone") == "Typed on the phone"
+    assert adb.shells()[-1] == "input text 'it'\\''s%shere;%srm%s-rf%s/'", "one word for the phone's shell"
+    assert do("send an SMS to Ravi saying I'm late") == "The SMS for Ravi is written on the phone. Tap send there"
+    assert adb.shells()[-1].endswith("-d sms:+919876543210 --es sms_body 'I'\\''m late'")
+    assert do("is my phone connected") == "Your phone is connected by cable"
+
+
+def test_without_the_cable_the_phone_is_found_again_at_its_address(monkeypatch, tmp_path):
+    phones = ears.jarvis_phone
+    phone = phones.Phone(tmp_path / "phone.json")
+    adb = Adb(
+        devices="R58M12ABC\tdevice\n",
+        replies={"wlan0": "    inet 192.168.1.23/24 brd 192.168.1.255 scope global wlan0"},
+    )
+    monkeypatch.setattr(phones, "run", adb)
+    said = phone.do(phones.asked("connect my phone without the cable"))
+    assert said.startswith("Done.") and adb.ran[-1] == ["-s", "R58M12ABC", "tcpip", "5555"]
+    assert phone.remembered() == "192.168.1.23"
+    adb.devices = ""  # the cable is out
+    assert phone.do(phones.asked("phone volume up")) == "Phone volume up"
+    assert ["connect", "192.168.1.23:5555"] in adb.ran and adb.ran[-1][:2] == ["-s", "192.168.1.23:5555"]
+    assert phone.do(phones.asked("is my phone connected")) == "Your phone is connected without the cable"
+    (tmp_path / "phone.json").write_text('{"address": "example.com; calc"}')
+    assert phone.remembered() == "", "only an address is used"
+
+
+def test_a_phone_that_is_not_there_is_said_so(monkeypatch, tmp_path):
+    phones = ears.jarvis_phone
+    phone, ask = phones.Phone(tmp_path / "phone.json"), phones.asked("phone battery")
+    monkeypatch.setattr(phones, "run", Adb(devices="emulator-5554\tdevice\nR58M12ABC\tunauthorized\n"))
+    assert phone.do(ask) == phones.NOT_HERE, "an emulator and a phone that did not allow it are not the phone"
+    monkeypatch.setattr(phones, "run", Adb(fails=FileNotFoundError("adb")))
+    assert phone.do(ask) == "The Android tools are not on this PC, so I cannot reach the phone"
+    monkeypatch.setattr(phones, "run", Adb(fails=TimeoutError("adb")))
+    assert phone.do(ask) == "The phone did not answer"
+
+
+def test_jarvis_calls_from_the_phone_and_says_who(monkeypatch):
+    adb, spoken = Adb(), []
+    monkeypatch.setattr(ears.jarvis_phone, "run", adb)
+    monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: spoken.append(text) or True)
+    monkeypatch.setattr(ears, "control", lambda op, **args: {"value": "ok"})
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    sign = FakeSign()
+    jarvis = ears.Jarvis(sign=sign, telugu=Telugu())
+
+    def say(text):
+        monkeypatch.setattr(ears, "transcribe", lambda pcm: (text, 0.9))
+        jarvis.spoke_until = 0.0
+        jarvis.hear(None)
+        return sign.seen[-1][1]
+
+    say("Jarvis, Ravi's number is 98765 43210")
+    assert say("Jarvis, call Ravi.") == "Calling Ravi" and spoken[-1] == "Calling Ravi"
+    assert adb.shells()[-1] == "am start -a android.intent.action.CALL -d tel:+919876543210"
+    assert say("Jarvis, hang up") == "The call is ended"
+    monkeypatch.setattr(ears.jarvis_phone, "run", Adb(devices=""))
+    assert say("Jarvis, phone battery") == ears.jarvis_phone.NOT_HERE
+
+
+@pytest.mark.parametrize(
+    ("said", "kind"),
+    [
+        ("learn my voice", "learn"),
+        ("Remember my voice.", "learn"),
+        ("listen only to me", "only"),
+        ("only listen to my voice", "only"),
+        ("listen to everyone", "everyone"),
+        ("listen to everybody again", "everyone"),
+        ("forget my voice", "forget"),
+        ("listen to this song", ""),
+        ("play my voice note", ""),
+    ],
+)
+def test_a_request_about_his_voice_is_understood(said, kind):
+    assert ears.jarvis_speaker.asked(said) == kind
+
+
+def voice_of(pcm):
+    """A speaker network for the tests: who speaks is the first sample of the sound."""
+    who = int(pcm[0])
+    if who == 0:  # nobody: what the network is warmed with
+        return np.full(8, 8**-0.5, np.float32)
+    seen = np.zeros(8, np.float32)
+    seen[who % 8] = 1.0
+    return seen
+
+
+def listener_with_a_voice(monkeypatch, tmp_path, embed=voice_of):
+    sent, spoken = [], []
+    monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: spoken.append(text) or True)
+    monkeypatch.setattr(ears, "control", lambda op, **args: sent.append(args.get("text")) or {"value": "ok"})
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    sign = FakeSign()
+    jarvis = ears.Jarvis(sign=sign, telugu=Telugu())
+    jarvis.me = ears.jarvis_speaker.Me(tmp_path / "voice", embed=embed)
+
+    def say(text, who=1, seconds=2.0):
+        monkeypatch.setattr(ears, "transcribe", lambda pcm: (text, 0.9))
+        jarvis.spoke_until = 0.0
+        jarvis.hear(np.full(int(seconds * ears.RATE), who, np.int16))
+        return sign.seen[-1][1]
+
+    return jarvis, say, sent, spoken
+
+
+def test_jarvis_learns_his_voice_and_then_does_only_what_he_says(monkeypatch, tmp_path):
+    jarvis, say, sent, spoken = listener_with_a_voice(monkeypatch, tmp_path)
+    assert say("Jarvis, listen only to me") == "I do not know your voice yet. Say: Jarvis, learn my voice"
+    assert say("Jarvis, learn my voice.").startswith("Say Jarvis and a short request, 10 times")
+    assert jarvis.learns()
+    assert say("Open Notepad.") == 'Say "Jarvis" and a short request (0 of 10 done)', "without the name: no sample"
+    assert say("Jarvis.", seconds=0.6).endswith("(0 of 10 done)"), "the name alone tells too little"
+    for n in range(1, 10):
+        assert say("Jarvis, open Notepad.") == f'Say "Jarvis" and a short request ({n} of 10 done)'
+    assert sent == [], "what he says while JARVIS learns is not done"
+    assert say("Jarvis, what is the time").startswith("I know your voice now, and I listen only to you")
+    assert spoken[-1].endswith("say: Jarvis, listen to everyone") and not jarvis.learns()
+    assert len(list((tmp_path / "voice").glob("sample_*.wav"))) == 10 and (tmp_path / "voice" / "voice.json").is_file()
+    assert jarvis.me.only and jarvis.me.level == ears.jarvis_speaker.CEILING
+    # From here on only he is obeyed.
+    assert say("Jarvis, open Notepad.") == "On it: open Notepad" and sent == ["open Notepad"]
+    assert say("Jarvis, close it.", who=2).startswith("That did not sound like you") and sent == ["open Notepad"]
+    assert say("Jarvis, learn my voice.", who=2).startswith("That did not sound like you"), "nor is his voice replaced"
+    assert say("Jarvis, stop.", who=2) != "", "anybody may stop JARVIS"
+    assert say("Jarvis, listen to everyone.", who=2) == "I listen to everyone now", "so that a cold never locks him out"
+    assert say("Jarvis, close Notepad.", who=2) == "On it: close Notepad"
+    assert say("Jarvis, listen only to me.") == "I listen only to you now"
+    assert say("Jarvis, close it.", who=2).startswith("That did not sound like you")
+    # It is kept for the next start, and taken away when he says so.
+    again = ears.jarvis_speaker.Me(tmp_path / "voice", embed=voice_of)
+    assert again.only and again.known and again.mine(np.full(ears.RATE, 2, np.int16))[0] is False
+    assert again.mine(None) == (True, 1.0) and again.mine(np.full(ears.RATE, 1, np.int16)) == (True, 1.0)
+    assert say("Jarvis, forget my voice.") == "I forgot your voice. I listen to everyone"
+    assert (
+        not list((tmp_path / "voice").iterdir())
+        and not ears.jarvis_speaker.Me(tmp_path / "voice", embed=voice_of).known
+    )
+    assert say("Jarvis, open Paint.", who=2) == "On it: open Paint"
+
+
+def test_learning_his_voice_ends_on_stop_and_is_not_done_from_noise(monkeypatch, tmp_path):
+    jarvis, say, sent, spoken = listener_with_a_voice(monkeypatch, tmp_path)
+    say("Jarvis, learn my voice.")
+    say("Jarvis, open Notepad.")
+    assert say("Jarvis, stop.") == "I stopped. Your voice is not learned" and not jarvis.learns()
+    assert say("Jarvis, open Notepad.") == "On it: open Notepad" and not jarvis.me.only
+    # Ten sentences by ten voices are not one voice.
+    say("Jarvis, learn my voice.")
+    for who in range(1, 10):
+        say("Jarvis, open Notepad.", who=who % 8 or 9)
+    assert say("Jarvis, open Notepad.", who=10).startswith("I could not learn your voice: it was too noisy")
+    assert not jarvis.me.known and not jarvis.me.only
+    # One other voice among his is left out.
+    say("Jarvis, learn my voice.")
+    for who in (1, 1, 1, 2, 1, 1, 1, 1, 1):
+        say("Jarvis, open Notepad.", who=who)
+    assert say("Jarvis, open Notepad.").startswith("I know your voice now")
+    assert jarvis.me.mine(np.full(ears.RATE, 2, np.int16))[0] is False
+
+
+def test_without_the_voice_network_nothing_is_learned_and_nobody_is_locked_out(monkeypatch, tmp_path):
+    jarvis, say, sent, spoken = listener_with_a_voice(monkeypatch, tmp_path)
+    jarvis.me = ears.jarvis_speaker.Me(tmp_path / "voice")
+    jarvis.me.net.model = tmp_path / "no-network.onnx"
+    assert say("Jarvis, learn my voice.") == "I cannot learn a voice on this PC: the voice network is not installed"
+    assert not jarvis.learns()
+
+    def gone(pcm):
+        raise FileNotFoundError("speaker.onnx")
+
+    me = ears.jarvis_speaker.Me(tmp_path / "voice", embed=gone)
+    me.picture, me.only = np.ones(8, np.float32), True
+    assert me.mine(np.full(ears.RATE, 2, np.int16)) == (True, 1.0), "the network is gone: everybody is heard"
+
+
+def test_the_name_spotter_is_told_how_sure_it_is_of_his_voice(monkeypatch, tmp_path):
+    speaker = ears.jarvis_speaker
+    assert speaker.name_level([0.9] * 9 + [0.1], 0.35) == 0.35, "one bad sample changes nothing"
+    assert speaker.name_level([0.3] * 10, 0.35) == 0.24, "less sure of him: it speaks up sooner"
+    assert speaker.name_level([0.05] * 10, 0.35) == speaker.NAME_FLOOR
+    assert speaker.name_level([0.2, 0.9, 0.9], 0.35) == 0.16, "few samples: the lowest counts"
+
+    class Spotter:
+        sure, score, fed = 0.35, 0.0, 0
+
+        def feed(self, pcm):
+            self.fed += len(pcm)
+            self.score = 0.3 if pcm.any() else 0.0
+
+    spotter = Spotter()
+    sounds = [np.full(2 * ears.RATE, 1, np.int16)] * 3
+    assert speaker.name_peaks(sounds, spotter) == [0.3, 0.3, 0.3] and spotter.fed >= 3 * 5 * ears.RATE
+    me = speaker.Me(tmp_path / "voice", embed=voice_of)
+    me.begin()
+    for sound in sounds:
+        me.add(sound)
+    assert me.finish(spotter).startswith("I know your voice now") and me.name_sure == 0.24
+    assert speaker.Me(tmp_path / "voice", embed=voice_of).name_sure == 0.24
+    # The live spotter is set to it when the microphone is listened to, and back when the voice is forgotten.
+    jarvis, say, sent, spoken = listener_with_a_voice(monkeypatch, tmp_path)
+    live = Spotter()
+    live.net = {"sure": np.float32(0.35)}
+    jarvis.spotter = live
+    monkeypatch.setattr(ears.jarvis_name, "Spotter", Spotter)
+    say("Jarvis, learn my voice.")
+    for _ in range(10):
+        say("Jarvis, open Notepad.")
+    assert live.sure == 0.24
+    say("Jarvis, forget my voice.")
+    assert live.sure == pytest.approx(0.35)
+
+
+def test_the_sound_for_the_speaker_network_is_made_as_it_was_taught():
+    feats = ears.jarvis_speaker.fbank((np.sin(np.arange(ears.RATE) / 20) * 8000).astype(np.int16))
+    assert feats.shape == (98, 80) and feats.dtype == np.float32
+    assert np.abs(feats.mean(axis=0)).max() < 1e-3 and np.isfinite(feats).all()
+    assert ears.jarvis_speaker.fbank(np.zeros(100, np.int16)).shape == (1, 80)
+
+
+@pytest.mark.parametrize(
+    ("reply", "made"),
+    [
+        (
+            {"text": " Jarvis, open VS Code. ", "language": "english", "segments": [{"avg_logprob": -0.1}]},
+            "Jarvis, open VS Code.",
+        ),
+        (
+            {"text": "Jarvis, open Notepad.", "segments": [{"avg_logprob": -0.2}, {"avg_logprob": -0.4}]},
+            "Jarvis, open Notepad.",
+        ),
+        ({"text": "\u0c28\u0c4b\u0c1f\u0c4d", "language": "telugu", "segments": [{"avg_logprob": -0.1}]}, None),
+        ({"text": "notepad kholo", "language": "Hindi", "segments": [{"avg_logprob": -0.1}]}, None),
+        ({"text": "\u0c28\u0c4b\u0c1f\u0c4d open", "segments": []}, None),
+        ({"text": "Thank you.", "language": "English", "segments": [{"avg_logprob": -0.3, "no_speech_prob": 0.9}]}, ""),
+    ],
+)
+def test_what_the_internet_reader_answers_is_used_only_when_it_is_english(reply, made):
+    heard = ears.jarvis_online.made_of(reply)
+    assert (heard and heard[0]) == made if made is not None else heard is None
+    if made:
+        assert 0.7 < heard[1] <= 1.0
+
+
+def an_internet_reader(tmp_path, monkeypatch, heard=("Jarvis, open VS Code.", 0.9), fails=None):
+    online, read = ears.jarvis_online.Online(tmp_path / "internet.json", key=lambda: "a-key"), []
+
+    def answer(pcm16, timeout=2.5):
+        read.append(len(pcm16))
+        if fails:
+            raise fails
+        return heard
+
+    monkeypatch.setattr(online, "read", answer)
+    monkeypatch.setattr(ears, "online", online)
+    monkeypatch.setattr(ears.threading, "Thread", Now)
+    return online, read
+
+
+def test_the_internet_reads_what_is_for_jarvis_and_counts_when_this_pc_is_not_sure(tmp_path, monkeypatch):
+    online, read = an_internet_reader(tmp_path, monkeypatch)
+    local = [("Jarvis, open the S code.", 0.5)]
+    monkeypatch.setattr(ears, "on_this_pc", lambda pcm16, timeout=30.0: local[0])
+    pcm = np.zeros(2 * ears.RATE, np.int16)
+    assert ears.transcribe(pcm) == local[0] and read == [], "speech that may not be for JARVIS stays on this PC"
+    assert ears.Sentence(pcm, None).english() == local[0] and read == []
+    assert ears.Sentence(pcm, None, mine=True).english() == ("Jarvis, open VS Code.", 0.9) and len(read) == 1
+    assert not getattr(ears._reads, "mine", False), "only that one sentence"
+    local[0] = ("Jarvis, open Notepad.", 0.95)
+    assert ears.Sentence(pcm, None, mine=True).english() == local[0], "this PC is sure: its own reading counts"
+    local[0] = ("Jarvis, open Notepad. " * 12, 0.95)
+    assert ears.Sentence(pcm, None, mine=True).english()[0] == "Jarvis, open VS Code.", "one sentence over and over"
+    local[0] = ("Jarvis, open the S code.", 0.5)
+    monkeypatch.setattr(online, "read", lambda pcm16, timeout=2.5: ("Jarvis, open this code.", 0.4))
+    assert ears.Sentence(pcm, None, mine=True).english() == local[0], "the internet is less sure: this PC's counts"
+    monkeypatch.setattr(online, "read", lambda pcm16, timeout=2.5: None)  # it heard another language
+    assert ears.Sentence(pcm, None, mine=True).english() == local[0]
+
+    def gone(pcm16, timeout=30.0):
+        raise ConnectionError("no speech server")
+
+    monkeypatch.setattr(ears, "on_this_pc", gone)
+    with pytest.raises(ConnectionError):
+        ears.Sentence(pcm, None, mine=True).english()
+    monkeypatch.setattr(online, "read", lambda pcm16, timeout=2.5: ("Jarvis, open Paint.", 0.8))
+    assert ears.Sentence(pcm, None, mine=True).english() == ("Jarvis, open Paint.", 0.8), "this PC's reader is gone"
+
+
+def test_the_internet_reader_rests_after_a_no_and_is_never_asked_too_often(tmp_path, monkeypatch):
+    onlines = ears.jarvis_online
+    online, read = an_internet_reader(tmp_path, monkeypatch, fails=onlines.Refused(429))
+    monkeypatch.setattr(ears, "on_this_pc", lambda pcm16, timeout=30.0: ("Jarvis, open the S code.", 0.5))
+    pcm = np.zeros(2 * ears.RATE, np.int16)
+    assert ears.Sentence(pcm, None, mine=True).english() == ("Jarvis, open the S code.", 0.5) and len(read) == 1
+    assert not online.ready() and online.secret == "a-key"
+    assert ears.Sentence(pcm, None, mine=True).english()[1] == 0.5 and len(read) == 1, "nothing is sent while it rests"
+    online.rest_until = 0.0
+    online.failed(onlines.Refused(401))
+    assert online.secret == "" and online.rest_until - ears.time.monotonic() > 3000, "the key was refused"
+    # No more than 15 a minute.
+    online = onlines.Online(tmp_path / "internet.json", key=lambda: "a-key")
+    assert online.ready()
+    online.sent.extend([ears.time.monotonic()] * 15)
+    assert not online.ready()
+    online.sent.clear()
+    online.sent.extend([ears.time.monotonic() - 61] * 15)
+    assert online.ready()
+    assert not onlines.Online(tmp_path / "internet.json", key=lambda: "").ready(), "no key: nothing is sent"
+    assert onlines.Online(tmp_path / "internet.json", key=lambda: "a-key").begin(np.zeros(100, np.int16)) is None
+
+
+def test_the_internet_reader_is_asked_in_the_form_the_service_takes(tmp_path, monkeypatch):
+    onlines = ears.jarvis_online
+    online, asked = onlines.Online(tmp_path / "internet.json", key=lambda: "a-key"), []
+
+    def post(url, body, headers, timeout):
+        asked.append((url, body, headers))
+        return 200, b'{"text": "Jarvis, open Notepad.", "language": "english", "segments": [{"avg_logprob": -0.1}]}'
+
+    monkeypatch.setattr(online, "post", post)
+    online.hint = "Jarvis, VS Code"
+    assert online.have_key() and online.read(np.zeros(ears.RATE, np.int16))[0] == "Jarvis, open Notepad."
+    url, body, headers = asked[0]
+    assert url == "https://api.groq.com/openai/v1/audio/transcriptions"
+    assert headers["Authorization"] == "Bearer a-key" and headers["Content-Type"].startswith(
+        "multipart/form-data; boundary="
+    )
+    for part in (b'name="model"\r\n\r\nwhisper-large-v3-turbo', b'name="response_format"\r\n\r\nverbose_json'):
+        assert part in body
+    assert b'name="prompt"\r\n\r\nJarvis, VS Code' in body and b'filename="speech.wav"' in body and b"RIFF" in body
+    assert b"language" not in body, "the service says which language it heard"
+    (tmp_path / "internet.json").write_text(
+        '{"url": "https://example.com/v1/audio/transcriptions", "model": "whisper-1"}'
+    )
+    online.read(np.zeros(ears.RATE, np.int16))
+    assert asked[1][0] == "https://example.com/v1/audio/transcriptions" and b"whisper-1" in asked[1][1]
+    monkeypatch.setattr(online, "post", lambda url, body, headers, timeout: (401, b""))
+    with pytest.raises(onlines.Refused):
+        online.read(np.zeros(ears.RATE, np.int16))
+
+
+@pytest.mark.parametrize(
+    ("said", "on"),
+    [
+        ("read on the internet too", True),
+        ("use the internet reader", True),
+        ("read only on this PC", False),
+        ("stop using the internet for speech", False),
+        ("search the internet for cats", None),
+        ("read this page", None),
+    ],
+)
+def test_reading_on_the_internet_is_switched_by_voice(said, on):
+    assert ears.jarvis_online.asked(said) is on
+
+
+def test_jarvis_says_whether_he_reads_on_the_internet(monkeypatch, tmp_path):
+    assert hear(monkeypatch, "Jarvis, read on the internet too.")[2][-1][1].startswith(
+        "There is no key for the internet reader"
+    )
+    assert hear(monkeypatch, "Jarvis, read only on this PC.")[2][-1][1] == "I read what you say only on this PC now"
+    online = ears.jarvis_online.Online(tmp_path / "internet.json", key=lambda: "a-key")
+    monkeypatch.setattr(ears, "online", online)
+    assert not online.ready(), "switched off just now"
+    assert (
+        hear(monkeypatch, "Jarvis, read on the internet too.")[2][-1][1]
+        == "I read what you say on the internet too now"
+    )
+    assert online.ready()

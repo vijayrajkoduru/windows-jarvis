@@ -247,6 +247,49 @@ in the menu bar. It has no console window.
   number is 98765 43210" (10 digits get 91 in front), "Jarvis, Ravi's email
   is ravi at example dot com"; JARVIS says back what it kept. English only.
   Not yet tried with a real chat or a real mail.
+- **The Android phone** (`jarvis/jarvis_phone.py`), over `adb` from the
+  Android tools on this PC: "Jarvis, call Ravi" (the number from
+  `people.json`, or said), "hang up", "answer the call", "phone battery",
+  "phone volume up", "mute my phone", "lock my phone", "take a photo on my
+  phone", "screenshot of my phone", "next song on my phone", "open WhatsApp
+  on my phone" (any app on the phone, by its name), "type ... on my phone",
+  "send an SMS to Ravi saying ..." (written there; he taps send). Once: on
+  the phone, Developer options > USB debugging on, plug it in, tap Allow.
+  After "Jarvis, connect my phone without the cable" it works over Wi-Fi
+  until the phone restarts. An emulator is never used as the phone. Not yet
+  tried with a real phone.
+- **Only his voice** (`jarvis/jarvis_speaker.py`): "Jarvis, learn my voice",
+  then "Jarvis" and a short request ten times; nothing of that is done, each
+  is kept as a sound file in `%LOCALAPPDATA%\JARVIS\voice`. From them: a
+  picture of his voice (256 numbers from WeSpeaker's ResNet34 speaker
+  network), and from then on a request is done only when its sound is like
+  it, compared beside the reading so nobody waits for it. Tried with two
+  Windows voices: the learned one 0.92 alike, the other 0.21 to 0.28, where
+  0.45 is asked for. "Jarvis, listen to everyone" ends it (done whoever says
+  it, so a cold never locks him out; "stop" is too), "Jarvis, listen only to
+  me" starts it again, "Jarvis, forget my voice" deletes picture and sound
+  files. A filter, not a lock: a recording of his voice passes. The same
+  samples tell how sure the name spotter is of the name in his voice; when
+  it is less sure of him than of the voices it was taught with, it speaks up
+  sooner (a setting; the network itself is not taught anew). Needs
+  `voxceleb_resnet34_LM.onnx` (sha256 `7bb2f06e...`, 26 MB) from
+  `huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM` as
+  `speaker\speaker.onnx` next to the listener; without it "learn my voice"
+  says so. Nothing of it leaves the PC. Not yet tried with his real voice.
+- **A second reading on the internet** (`jarvis/jarvis_online.py`), only with
+  a key: `python jarvis_online.py` asks for it, tries it and keeps it in
+  Windows Credential Manager (`JARVIS:SPEECH_KEY`). A sentence that is for
+  JARVIS (the name was read in it, or he waits for it, or it is dictated)
+  then goes to Groq's `whisper-large-v3-turbo` at the moment this PC starts
+  to read it. This PC sure of its own reading: that one is done, nothing
+  waits. Not sure, or one sentence over and over: the internet's reading
+  counts when it is surer and English. This PC's reader gone: the internet's
+  alone. Never other speech in the room, and never the pieces read to find
+  the name. At most 15 a minute; after a refusal a minute's rest. "Jarvis,
+  read only on this PC" and "Jarvis, read on the internet too" switch it;
+  `internet.json` can name another service of the same form. Not yet tried
+  with a real key: how sure the service says it is (`avg_logprob`) is taken
+  from its documentation.
 - **Editing in DaVinci Resolve** (`jarvis/jarvis_resolve.py`), only while
   Resolve is the window in front: each request presses the key Resolve itself
   has for it in its default keyboard layout (Blackmagic's shortcut sheet), so

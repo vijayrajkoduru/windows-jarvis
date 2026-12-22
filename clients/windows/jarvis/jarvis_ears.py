@@ -58,9 +58,12 @@ import jarvis_links
 import jarvis_morning
 import jarvis_name
 import jarvis_notices
+import jarvis_online
 import jarvis_people
+import jarvis_phone
 import jarvis_quiet
 import jarvis_resolve
+import jarvis_speaker
 import jarvis_telugu
 import jarvis_videos
 import jarvis_voice
@@ -173,6 +176,7 @@ APP_S = 30.0  # the app needs this long at most to open
 ANSWER_S = 60.0  # JARVIS asked something: "Jarvis, the second one" in this time is the answer
 NEARLY = 0.1  # this sure of the name, the words of the sentence decide; below it nobody reads them
 PAIR_S = 600.0  # "keep the browser right side", then "open VS Code in left side": next to it
+LEARN_S = 40.0  # while JARVIS learns the user's voice: so long without a sentence ends it
 # What the user dictates, sentence by sentence, into the window in front.
 TYPING = re.compile(
     r"^(?:(?:start|begin)\s+)?(?:voice\s+)?(?:typing|dictation|writing)(?:\s+(?:in\s+)?(?P<a>telugu|english))?$"
@@ -436,10 +440,28 @@ class Fast:
 
 
 fast = Fast()
+online = jarvis_online.Online()  # a second reading on the internet, when the user stored a key for it
+_reads = threading.local()  # .mine: the sentence this thread reads is for JARVIS
 
 
 def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
-    """What Whisper's English model hears, and how sure it is (0 to 1)."""
+    """What Whisper's English model hears, and how sure it is (0 to 1). A
+    sentence that is for JARVIS is read on the internet as well when the user
+    stored a key for that (jarvis_online.py): the surer reading counts, and a
+    sentence this PC is sure of does not wait for the other."""
+    second = online.begin(pcm16) if getattr(_reads, "mine", False) else None
+    try:
+        text, sure = on_this_pc(pcm16, timeout)
+    except Exception:
+        heard = online.instead(second) if second else None
+        if heard is None:
+            raise
+        return heard
+    return online.better(second, text, sure, SURE, looped(text)) if second else (text, sure)
+
+
+def on_this_pc(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
+    """The reading of this PC's own speech servers."""
     if fast.ready:
         try:
             return read(FAST_URL, pcm16, min(timeout, FAST_S))
@@ -455,10 +477,12 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
 class Sentence:
     """What was said. Each recogniser reads it once, whoever asks first."""
 
-    def __init__(self, pcm16: np.ndarray, recogniser):
+    def __init__(self, pcm16: np.ndarray, recogniser, mine: bool = False):
         self.pcm16, self.recogniser = pcm16, recogniser
-        self.one, self.two = threading.Lock(), threading.Lock()
+        self.mine = mine  # it is for JARVIS: the name was read in it, or he waits for it
+        self.one, self.two, self.three = threading.Lock(), threading.Lock(), threading.Lock()
         self.heard: tuple[str, float] | None = None
+        self.who: tuple[bool, float] | None = None
         self.heard_telugu: str | None = None
         self.took = 0.0  # seconds
 
@@ -466,7 +490,11 @@ class Sentence:
         with self.one:
             if self.heard is None:
                 began = time.monotonic()
-                self.heard = transcribe(self.pcm16)
+                _reads.mine = self.mine
+                try:
+                    self.heard = transcribe(self.pcm16)
+                finally:
+                    _reads.mine = False
                 self.took = time.monotonic() - began
             return self.heard
 
@@ -475,6 +503,13 @@ class Sentence:
             if self.heard_telugu is None:
                 self.heard_telugu = self.recogniser.hear(self.pcm16)
             return self.heard_telugu
+
+    def his(self, me) -> tuple[bool, float]:
+        """Is it the user's own voice, and how like it (jarvis_speaker.py)?"""
+        with self.three:
+            if self.who is None:
+                self.who = me.mine(self.pcm16)
+            return self.who
 
 
 class Ahead:
@@ -828,6 +863,10 @@ class Jarvis:
         self.files = jarvis_files.Files(HOME / "folders.json")
         self.morning = jarvis_morning.Morning(HOME / "city.txt")
         self.people = jarvis_people.People(HOME / "people.json")
+        self.phone = jarvis_phone.Phone(HOME / "phone.json")
+        self.me = jarvis_speaker.Me(HOME / "voice")  # the user's own voice, once he let JARVIS learn it
+        self.learning_until = 0.0  # until then what he says is a sample of his voice, not a request
+        self.spotter = None  # the name spotter, while the microphone is listened to
         self.noticed = 0.0  # when the notifications were read out last
         self.telugu_voice = jarvis_voice.Telugu(HOME / "telugu-voice.json")
         self.in_telugu = False  # the last request was
@@ -849,7 +888,14 @@ class Jarvis:
         self.prompt()
 
     def prompt(self) -> None:
+        if self.learns():
+            self.sign.show("wake", self.me.next())
+            return
         self.sign.show("wake", f"Go on: {self.begun}\u2026" if self.begun else "Yes? Tell me what to do")
+
+    def learns(self) -> bool:
+        """JARVIS is learning the user's voice: what he says is kept, not done."""
+        return time.monotonic() < self.learning_until
 
     def rest(self) -> None:
         """The sign between stretches: still waiting for the task, or idle."""
@@ -955,10 +1001,13 @@ class Jarvis:
         cmd = (m[1] if m else text).strip(" .,!?;:")
         return not (sure >= SURE and ENGLISH.match(cmd)) or looped(text)
 
-    def read_ahead(self, pcm16: np.ndarray, called: bool, waiting: bool) -> Ahead:
+    def read_ahead(self, pcm16: np.ndarray, called: bool, waiting: bool, mine: bool = False) -> Ahead:
         """Read what was said so far, beside the listener, and say how long a
-        silence ends it: the user may be finished, or stopped to think."""
-        ahead = Ahead(Sentence(pcm16, self.telugu))
+        silence ends it: the user may be finished, or stopped to think.
+        `mine`: it is for JARVIS as far as anyone knows by now."""
+        ahead = Ahead(Sentence(pcm16, self.telugu, mine))
+        if mine and self.me.only:  # beside the reading, so that nobody waits for it
+            threading.Thread(target=ahead.sentence.his, args=(self.me,), daemon=True).start()
 
         def read() -> None:
             end = END_BLOCKS
@@ -1064,7 +1113,9 @@ class Jarvis:
         if mine:
             self.sign.show("thinking", "Understanding\u2026")
         try:
-            sentence = sentence or Sentence(pcm16, self.telugu)
+            sentence = sentence or Sentence(pcm16, self.telugu, mine)
+            if mine and self.me.only:  # beside the reading, so that nobody waits for it
+                threading.Thread(target=sentence.his, args=(self.me,), daemon=True).start()
             text, sure = sentence.english()
             self.read_s = sentence.took
         except Exception as exc:
@@ -1073,6 +1124,8 @@ class Jarvis:
                 self.sign.show("error", "Speech recognition is not running")
             return None
         text = self.from_name(self.names.right(text), called is not None)
+        if self.learns():
+            return self.sample(pcm16, sentence, text, called)
         for_him = WAKE.match(text) or called is not None and called.sure
         if self.typing and not for_him and now >= self.waiting_until:
             return self.dictated(sentence, text)
@@ -1100,6 +1153,8 @@ class Jarvis:
             log.info("too long while a video played, not used")
             self.sign.show("missed", "I did not get that. Say it again")
             return None
+        if kind in ("task", "more") and not self.his_voice(sentence, cmd):
+            return None
         if not self.send:
             return what
         self.ringing = None
@@ -1126,7 +1181,9 @@ class Jarvis:
             self.last = cmd
         if kind == "stop":
             self.people.written = None  # what was written is not sent on a later "send it"
-        if kind == "task" and (self.letter(cmd) or self.edit(cmd) or self.notices(cmd)):
+        if kind == "task" and (self.my_voice(cmd) or self.reads(cmd)):
+            return what
+        if kind == "task" and (self.letter(cmd) or self.on_phone(cmd) or self.edit(cmd) or self.notices(cmd)):
             return what
         if kind == "task" and (self.daily(cmd, said) or self.at_once(cmd)):
             return what
@@ -1220,6 +1277,98 @@ class Jarvis:
         self.sign.show("sent", f"Resolve: {', '.join(edit.done for edit in edits)}")
         beep("sent")
         return True
+
+    def on_phone(self, cmd: str) -> bool:
+        """A request for the user's Android phone, done there (jarvis_phone.py)."""
+        ask = jarvis_phone.asked(cmd)
+        if not ask:
+            return False
+        self.sign.show("thinking", "On the phone\u2026")
+        threading.Thread(target=lambda: self.tell(self.phone.do(ask, self.people)), daemon=True).start()
+        return True
+
+    def my_voice(self, cmd: str) -> bool:
+        """About the user's own voice (jarvis_speaker.py): learning it, and
+        whether only he is listened to. False: not about that."""
+        ask = jarvis_speaker.asked(cmd)
+        if not ask:
+            return False
+        if ask == "learn":
+            if not self.me.there():
+                return self.tell("I cannot learn a voice on this PC: the voice network is not installed")
+            self.me.begin()
+            self.learning_until = self.waiting_until = time.monotonic() + LEARN_S
+            many = jarvis_speaker.SAMPLES
+            return self.tell(f"Say Jarvis and a short request, {many} times. For example: Jarvis, what is the time")
+        if ask == "forget":
+            if self.spotter is not None:
+                self.spotter.sure = float(self.spotter.net["sure"])
+            return self.tell(self.me.forget())
+        said = self.me.listen_to(ask == "only")
+        if self.me.only:
+            threading.Thread(target=self.me.warm, daemon=True).start()
+        return self.tell(said)
+
+    def sample(self, pcm16, sentence: Sentence, text: str, called: Call | None) -> tuple[str, str] | None:
+        """While JARVIS learns the user's voice: a sentence with the name in
+        it is kept as a sample of his voice, and nothing is done with it."""
+        self.settle(called)
+        m = WAKE.match(text)
+        if STOP.match(m[1] if m else text):
+            self.learning_until = self.waiting_until = 0.0
+            self.tell("I stopped. Your voice is not learned", aloud=False)
+            return ("stop", "")
+        name = NAMED.search(text) or jarvis_telugu.after_name(jarvis_telugu.from_name(sentence.telugu())) is not None
+        if pcm16 is None or not name or len(pcm16) < jarvis_speaker.LEAST_S * RATE:
+            self.rest()
+            return None
+        count = self.me.add(pcm16)
+        log.info("a sample of his voice (%d of %d)", count, jarvis_speaker.SAMPLES)
+        if count < jarvis_speaker.SAMPLES:
+            self.learning_until = self.waiting_until = time.monotonic() + LEARN_S
+            beep("wake")
+            self.prompt()
+            return None
+        self.learning_until = self.waiting_until = 0.0
+        self.sign.show("thinking", "Learning your voice\u2026")
+        threading.Thread(target=self.learned, daemon=True).start()
+        return None
+
+    def learned(self) -> None:
+        """The samples are all there: his voice from them, and the name spotter set to it."""
+        spotter = None
+        if self.spotter is not None:
+            try:
+                spotter = jarvis_name.Spotter()  # one of its own: the live one goes on listening
+            except Exception as exc:
+                log.info("the name in his voice was not measured (%s)", type(exc).__name__)
+        try:
+            said = self.me.finish(spotter)
+        except Exception as exc:
+            log.warning("his voice was not learned (%s)", type(exc).__name__)
+            said = "I could not learn your voice. Say it again: Jarvis, learn my voice"
+        if self.spotter is not None and self.me.name_sure:
+            self.spotter.sure = self.me.name_sure
+        self.tell(said)
+
+    def his_voice(self, sentence: Sentence, cmd: str) -> bool:
+        """With "listen only to me": is it the user who speaks? What ends
+        that is done whoever says it, so that a cold never locks him out."""
+        if not self.me.only or jarvis_speaker.asked(cmd) == "everyone":
+            return True
+        yes, like = sentence.his(self.me)
+        if yes:
+            log.info("his voice (%.2f)", like)
+            return True
+        log.info("not his voice (%.2f, asked for %.2f): not done", like, self.me.level)
+        self.begun, self.waiting_until = "", 0.0
+        self.sign.show("missed", 'That did not sound like you. If it was you, say: "Jarvis, listen to everyone"')
+        return False
+
+    def reads(self, cmd: str) -> bool:
+        """Whether what he says is read on the internet as well (jarvis_online.py)."""
+        on = jarvis_online.asked(cmd)
+        return False if on is None else self.tell(online.switch(on))
 
     def notices(self, cmd: str) -> bool:
         """What Windows showed, read out on request (jarvis_notices.py)."""
@@ -1888,7 +2037,9 @@ def follow(jarvis: Jarvis, cutter: Cutter, blocks: queue.Queue, rate: int, spots
         ):
             if called or waits or sounded() >= NEARLY:
                 so_far = without_quiet_end(to_16k(np.concatenate(cutter.buf), rate))
-                ahead = jarvis.read_ahead(so_far, called is not None, waits)
+                ahead = jarvis.read_ahead(
+                    so_far, called is not None, waits, waits or called is not None and called.sure
+                )
         if stretch is not None:
             mine, called = called, None
             read, ahead = ahead and ahead.sentence, None
@@ -1906,6 +2057,10 @@ def follow(jarvis: Jarvis, cutter: Cutter, blocks: queue.Queue, rate: int, spots
 def listen(jarvis: Jarvis, spotter=None) -> None:
     import sounddevice as sd
 
+    jarvis.spotter = spotter
+    if spotter and jarvis.me.name_sure and jarvis.me.name_sure < spotter.sure:  # measured when he taught his voice
+        spotter.sure = jarvis.me.name_sure
+        log.info("the name is heard from %.2f on: set to his voice", spotter.sure)
     while True:
         blocks: queue.Queue[np.ndarray] = queue.Queue()
         sound: queue.Queue[np.ndarray | None] = queue.Queue()
@@ -2029,6 +2184,7 @@ def main() -> int:
     threading.Thread(target=stay_fast, daemon=True).start()
     threading.Thread(target=fast.keep, daemon=True).start()
     threading.Thread(target=jarvis_answers.load, daemon=True).start()
+    online.hint = str((fast.settings() or {}).get("hint") or "")
     try:
         sign = Sign()
     except Exception as exc:  # no desktop or no Tk: still listen
@@ -2041,6 +2197,7 @@ def main() -> int:
     jarvis.quiet.start()
     jarvis.diary.start()
     jarvis.telugu_voice.warm()
+    threading.Thread(target=jarvis.me.warm, daemon=True).start()
     threading.Thread(target=listen, args=(jarvis, name_spotter()), daemon=True).start()
     sign.run()
     return 0
