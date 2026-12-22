@@ -3082,6 +3082,28 @@ def test_without_the_voice_network_nothing_is_learned_and_nobody_is_locked_out(m
     assert me.mine(np.full(ears.RATE, 2, np.int16)) == (True, 1.0), "the network is gone: everybody is heard"
 
 
+def test_a_busy_pc_does_not_hold_a_request_up_for_the_voice(monkeypatch, tmp_path):
+    go_on, sent = ears.threading.Event(), []
+
+    def slow(pcm):
+        go_on.wait(5)
+        return voice_of(pcm)
+
+    monkeypatch.setattr(ears, "VOICE_S", 0.05)
+    monkeypatch.setattr(ears, "control", lambda op, **args: sent.append(args.get("text")) or {"value": "ok"})
+    monkeypatch.setattr(ears, "beep", lambda kind: None)
+    monkeypatch.setattr(ears, "transcribe", lambda pcm: ("Jarvis, open Notepad.", 0.9))
+    jarvis = ears.Jarvis(sign=FakeSign(), telugu=Telugu())
+    jarvis.me = ears.jarvis_speaker.Me(tmp_path / "voice", embed=slow)
+    jarvis.me.picture, jarvis.me.only = voice_of(np.full(8, 1, np.int16)), True
+    sentence = ears.Sentence(np.full(2 * ears.RATE, 2, np.int16), jarvis.telugu)
+    assert sentence.his(jarvis.me, 0) is None, "it is being compared, beside everything else"
+    jarvis.hear(sentence.pcm16, sentence=sentence)
+    assert sent == ["open Notepad"], "not known in time: done, as before he taught his voice"
+    go_on.set()
+    assert sentence.his(jarvis.me, 5) == (False, 0.0), "compared once, and known a moment later"
+
+
 def test_the_name_spotter_is_told_how_sure_it_is_of_his_voice(monkeypatch, tmp_path):
     speaker = ears.jarvis_speaker
     assert speaker.name_level([0.9] * 9 + [0.1], 0.35) == 0.35, "one bad sample changes nothing"

@@ -177,6 +177,7 @@ ANSWER_S = 60.0  # JARVIS asked something: "Jarvis, the second one" in this time
 NEARLY = 0.1  # this sure of the name, the words of the sentence decide; below it nobody reads them
 PAIR_S = 600.0  # "keep the browser right side", then "open VS Code in left side": next to it
 LEARN_S = 40.0  # while JARVIS learns the user's voice: so long without a sentence ends it
+VOICE_S = 1.0  # whose voice it is, is waited for this long: a busy PC does not hold a request up
 # What the user dictates, sentence by sentence, into the window in front.
 TYPING = re.compile(
     r"^(?:(?:start|begin)\s+)?(?:voice\s+)?(?:typing|dictation|writing)(?:\s+(?:in\s+)?(?P<a>telugu|english))?$"
@@ -483,6 +484,7 @@ class Sentence:
         self.one, self.two, self.three = threading.Lock(), threading.Lock(), threading.Lock()
         self.heard: tuple[str, float] | None = None
         self.who: tuple[bool, float] | None = None
+        self.compared: threading.Event | None = None
         self.heard_telugu: str | None = None
         self.took = 0.0  # seconds
 
@@ -504,12 +506,22 @@ class Sentence:
                 self.heard_telugu = self.recogniser.hear(self.pcm16)
             return self.heard_telugu
 
-    def his(self, me) -> tuple[bool, float]:
-        """Is it the user's own voice, and how like it (jarvis_speaker.py)?"""
+    def his(self, me, wait: float | None = None) -> tuple[bool, float] | None:
+        """Is it the user's own voice, and how like it (jarvis_speaker.py)?
+        Compared beside everything else, once; None: not known after `wait` seconds."""
         with self.three:
-            if self.who is None:
-                self.who = me.mine(self.pcm16)
-            return self.who
+            if self.compared is None:
+                self.compared = done = threading.Event()
+
+                def compare() -> None:
+                    try:
+                        self.who = me.mine(self.pcm16)
+                    finally:
+                        done.set()
+
+                threading.Thread(target=compare, daemon=True).start()
+        self.compared.wait(wait)
+        return self.who
 
 
 class Ahead:
@@ -1007,7 +1019,7 @@ class Jarvis:
         `mine`: it is for JARVIS as far as anyone knows by now."""
         ahead = Ahead(Sentence(pcm16, self.telugu, mine))
         if mine and self.me.only:  # beside the reading, so that nobody waits for it
-            threading.Thread(target=ahead.sentence.his, args=(self.me,), daemon=True).start()
+            ahead.sentence.his(self.me, 0)
 
         def read() -> None:
             end = END_BLOCKS
@@ -1115,7 +1127,7 @@ class Jarvis:
         try:
             sentence = sentence or Sentence(pcm16, self.telugu, mine)
             if mine and self.me.only:  # beside the reading, so that nobody waits for it
-                threading.Thread(target=sentence.his, args=(self.me,), daemon=True).start()
+                sentence.his(self.me, 0)
             text, sure = sentence.english()
             self.read_s = sentence.took
         except Exception as exc:
@@ -1360,7 +1372,11 @@ class Jarvis:
         that is done whoever says it, so that a cold never locks him out."""
         if not self.me.only or jarvis_speaker.asked(cmd) == "everyone":
             return True
-        yes, like = sentence.his(self.me)
+        who = sentence.his(self.me, VOICE_S)
+        if who is None:
+            log.info("whose voice it is was not known in time: done")
+            return True
+        yes, like = who
         if yes:
             log.info("his voice (%.2f)", like)
             return True

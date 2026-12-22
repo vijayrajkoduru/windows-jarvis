@@ -266,7 +266,8 @@ in the menu bar. It has no console window.
   is kept as a sound file in `%LOCALAPPDATA%\JARVIS\voice`. From them: a
   picture of his voice (256 numbers from WeSpeaker's ResNet34 speaker
   network), and from then on a request is done only when its sound is like
-  it, compared beside the reading so nobody waits for it. Tried with two
+  it, compared beside the reading so nobody waits for it (on a busy PC at
+  most 1 s; not known by then, the request is done). Tried with two
   Windows voices: the learned one 0.92 alike, the other 0.21 to 0.28, where
   0.45 is asked for. "Jarvis, listen to everyone" ends it (done whoever says
   it, so a cold never locks him out; "stop" is too), "Jarvis, listen only to
