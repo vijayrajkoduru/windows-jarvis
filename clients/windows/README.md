@@ -194,6 +194,24 @@ in the menu bar. It has no console window.
   with a speech server that needs 0.9 s or more. Its words decide how long a
   silence ends it: 0.3 s after the name alone, "stop" or "volume up"; 0.7 s
   after a whole request; 1.6 s when its end is missing ("open Notepad and").
+- **A busy PC** (`faster_reader`, `window`, `Fast` in `jarvis/jarvis_ears.py`).
+  Measured with a build and two Android emulators running, on a 4-core laptop:
+  the speech server needed 8.7 s for one 3 s sentence, and a request is read
+  two to four times. Three things, each on its own:
+  - The speech server and the listener run at high priority: 8.7 s became 4 s.
+    It is set again every minute, for a server that starts later.
+  - The server is told how much sound to work through (`audio_ctx`): what was
+    said and 3 s more, not its whole 16 s. 4 s became 1 to 2 s. With 1 s or 2 s
+    more Whisper at times writes one sentence over and over; when it still
+    does, the sentence is read again with the whole window.
+  - With `%LOCALAPPDATA%\JARVIS\speech.json` (`{"program": a whisper.cpp
+    server built for the graphics chip, "model": ..., "hint": names}`) the
+    listener starts that server on port 8179 and asks it first: 0.4 to 1.9 s
+    for `small.en` on an NVIDIA MX250 (2 GB), whatever the processor does. Its
+    first answer after a start can take over a minute, so it is asked only
+    after it has answered once; when it is silent for 6 s the processor's
+    server reads the sentence and this one is started anew. `large-v3-turbo`
+    is too much for that chip (3 to 9 s).
 - **The window in front, without a model**: "select all", "copy this",
   "paste", "cut", "undo", "redo", "save", and "delete them" after "select
   all"; "open the recycle bin" and "empty the recycle bin", which deletes for

@@ -2086,3 +2086,150 @@ def test_the_small_network_for_the_name_fits_the_listener():
     assert 0.2 < float(net["sure"]) < 0.9
     quiet = np.zeros((3, names_heard.FRAMES, 96), np.float32)
     assert (names_heard.score(quiet, net) < float(net["sure"])).all(), "silence is not the name"
+
+
+def test_a_short_command_is_read_in_a_short_window():
+    second = ears.RATE
+    assert ears.window(2 * second) == 100 + ears.SPARE_FRAMES, "what was said and the spare, 50 frames a second"
+    assert ears.window(2 * second + 1) == 101 + ears.SPARE_FRAMES, "never less than was said"
+    assert ears.window(15 * second) == 0, "a long one: the speech server's whole window"
+    assert 0 < ears.window(1) < ears.FULL_WINDOW
+
+
+def test_the_speech_server_is_told_how_much_to_read(monkeypatch):
+    asked = []
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"text": " Jarvis,  open Notepad. ", "segments": [{"words": [{"probability": 0.5}]}]}'
+
+    class Opener:
+        def open(self, req, timeout):
+            asked.append(req.data)
+            return Reply()
+
+    monkeypatch.setattr(ears, "_no_proxy", Opener())
+    assert ears.transcribe(np.zeros(2 * ears.RATE, np.int16)) == ("Jarvis, open Notepad.", 0.5)
+    assert f'name="audio_ctx"\r\n\r\n{100 + ears.SPARE_FRAMES}\r\n'.encode() in asked[0]
+    ears.transcribe(np.zeros(15 * ears.RATE, np.int16))
+    assert b"audio_ctx" not in asked[1], "nothing is cut from a long request"
+
+
+def test_the_speech_reader_and_the_listener_go_first(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+    moved = []
+
+    class Program:
+        def __init__(self, name, high=False):
+            self.info, self.high = {"name": name}, high
+
+        def nice(self, value=None):
+            if value is None:
+                return psutil.HIGH_PRIORITY_CLASS if self.high else psutil.NORMAL_PRIORITY_CLASS
+            moved.append(self.info["name"])
+            self.high = value == psutil.HIGH_PRIORITY_CLASS
+
+    programs = [Program("Whisper-Server.exe"), Program("notepad.exe"), Program("whisper-server.exe", high=True)]
+    me = Program("pythonw.exe")
+    monkeypatch.setattr(psutil, "Process", lambda: me)
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs: programs)
+    assert ears.faster_reader() == 2 and moved == ["pythonw.exe", "Whisper-Server.exe"], "nothing else is touched"
+    assert ears.faster_reader() == 0 and len(moved) == 2, "once is enough"
+
+    def gone(attrs):
+        raise OSError
+
+    monkeypatch.setattr(psutil, "process_iter", gone)
+    assert ears.faster_reader() == 0, "the listener goes on without it"
+
+
+class Server:
+    """The speech servers: what each one answers, and what it was asked."""
+
+    def __init__(self, monkeypatch, answers):
+        self.answers, self.asked = answers, []
+        monkeypatch.setattr(ears, "_no_proxy", self)
+
+    def open(self, req, timeout):
+        self.asked.append((req.full_url, b"audio_ctx" in req.data, timeout))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return ears.json.dumps({"text": answer, "segments": []}).encode()
+
+        return Reply()
+
+
+def test_a_sentence_said_over_and_over_is_read_again_with_the_whole_window(monkeypatch):
+    server = Server(monkeypatch, ["Jarvis, pause. Jarvis, pause. Jarvis, pause.", "Jarvis, pause."])
+    monkeypatch.setattr(ears, "fast", ears.Fast())
+    assert ears.transcribe(np.zeros(2 * ears.RATE, np.int16))[0] == "Jarvis, pause."
+    assert [(url, short) for url, short, _ in server.asked] == [(ears.WHISPER_URL, True), (ears.WHISPER_URL, False)]
+
+
+def test_the_graphics_chip_reads_when_it_is_ready_and_the_processor_when_it_fails(monkeypatch, tmp_path):
+    chip = ears.Fast(tmp_path / "speech.json")
+    monkeypatch.setattr(ears, "fast", chip)
+    assert chip.settings() is None and chip.make_ready() is False, "no file: nothing is started"
+    chip.ready = True
+    server = Server(monkeypatch, ["Jarvis, open Notepad.", TimeoutError(), "Jarvis, close it.", "Jarvis, stop."])
+    assert ears.transcribe(np.zeros(2 * ears.RATE, np.int16), timeout=15.0)[0] == "Jarvis, open Notepad."
+    assert server.asked == [(ears.FAST_URL, False, ears.FAST_S)], "the whole window, and not long waited for"
+    assert ears.transcribe(np.zeros(2 * ears.RATE, np.int16))[0] == "Jarvis, close it."
+    assert [url for url, _, _ in server.asked[1:]] == [ears.FAST_URL, ears.WHISPER_URL] and not chip.ready
+    assert ears.transcribe(np.zeros(2 * ears.RATE, np.int16))[0] == "Jarvis, stop."
+    assert server.asked[-1][0] == ears.WHISPER_URL, "not asked again until it has answered"
+
+
+def test_the_speech_reader_on_the_graphics_chip_is_started_and_asked_once(monkeypatch, tmp_path):
+    program, model = tmp_path / "whisper-server.exe", tmp_path / "model.bin"
+    program.write_bytes(b"")
+    model.write_bytes(b"")
+    told = {"program": str(program), "model": str(model), "hint": "Names: Jarvis."}
+    (tmp_path / "speech.json").write_text(ears.json.dumps(told), encoding="utf-8")
+    chip = ears.Fast(tmp_path / "speech.json")
+    started, up = [], []
+
+    class Popen:
+        def __init__(self, args, **how):
+            started.append(args)
+            up.append(True)
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(ears.subprocess, "Popen", Popen)
+    monkeypatch.setattr(ears.Fast, "answers", staticmethod(lambda: bool(up)))
+    monkeypatch.setattr(ears, "faster_reader", lambda: 0)
+    ended = []
+    monkeypatch.setattr(ears.Fast, "end", lambda self, told: ended.append(told["program"]))
+    server = Server(monkeypatch, [TimeoutError(), ""])
+    assert chip.make_ready() is False and ended == [str(program)], "silent: ended, by its own path"
+    assert len(started) == 1 and started[0][0] == str(program) and str(model) in started[0]
+    assert started[0][started[0].index("--prompt") + 1] == "Names: Jarvis."
+    assert chip.make_ready() is True and chip.ready and len(started) == 1, "it was there: only asked"
+    assert server.asked[-1] == (ears.FAST_URL, False, ears.WARM_S), "its first answer may take long"
+    assert chip.make_ready() is True and len(server.asked) == 2, "ready: left alone"
+
+
+def test_an_app_called_v_something_is_opened():
+    names = ears.jarvis_links.Names()
+    assert names.right("Jarvis, OpenV compressor.") == "Jarvis, open V compressor."
+    assert names.right("Jarvis, Open-V backup") == "Jarvis, open V backup"
+    assert names.right("the openvpn window") == "the openvpn window"
+    assert ears.as_command("often, we compressor") == "open we compressor"

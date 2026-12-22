@@ -107,7 +107,9 @@ SOUNDS_LIKE = [  # words the speech reader often writes wrongly, and what he sai
     (re.compile(r"\bkeep the (?:ad|add|hand)\b", re.IGNORECASE), "skip the ad"),
     (re.compile(r"\b(?:n?vs ?cort|vs course|nvs code)\b", re.IGNORECASE), "VS Code"),
     (re.compile(r"\bclear,? recycle (?:in|bin)\b", re.IGNORECASE), "empty the recycle bin"),
+    (re.compile(r"\bopen-?v\b(?=[\s-]+\w)", re.IGNORECASE), "open V"),  # "OpenV compressor": an app called V ...
 ]
+
 
 class Names:
     """The user's names, and how the recognisers write them."""

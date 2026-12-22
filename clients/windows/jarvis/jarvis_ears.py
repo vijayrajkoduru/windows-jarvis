@@ -37,6 +37,7 @@ import os
 import queue
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -80,12 +81,20 @@ WAITS_S = MAX_S + 10.0  # the longest a song or a video waits for one request
 FOLLOW_S = 8.0  # after "Jarvis" alone, the next speech in this time is the task
 
 WHISPER_URL = "http://127.0.0.1:8178/v1/audio/transcriptions"
+READER = "whisper-server.exe"  # the speech server's program
+FULL_WINDOW = 800  # what the speech server works through when it is not told: 16 s of sound (its -ac)
+SPARE_FRAMES = 150  # 3 s more than was said (50 frames a second): with less, Whisper says a sentence over and over
+FAST_PORT = 8179  # a second speech server, on the graphics chip (see Fast)
+FAST_URL = f"http://127.0.0.1:{FAST_PORT}/v1/audio/transcriptions"
+FAST_S = 6.0  # it answers in a second; after this long the processor's server reads the sentence
+WARM_S = 300.0  # its first answer after a start: over a minute
 BRAIN_PORT = int(os.environ.get("JARVIS_BRAIN_PORT", "8765"))
 CONTROL_FILE = Path.home() / ".freefall" / f"control-{BRAIN_PORT}.json"
 HOME = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "JARVIS"
 LOG_FILE = HOME / "jarvis.log"
 NAMES_FILE = HOME / "names.json"  # the user's own names (see jarvis_links.py)
 MUTED_FILE = HOME / "muted.json"  # programs that are muted while the user speaks
+SPEECH_FILE = HOME / "speech.json"  # the speech server on the graphics chip, when this PC has one
 SCREEN_FILE = HOME / "screen.txt"  # the screen everything opens on, when the user chose one
 GUARD_PORT = 48179  # one listener per user session
 
@@ -143,7 +152,7 @@ NOISE = re.compile(
 
 # Whisper's hint (start-voice.ps1), written out for a sound it could not make out.
 HINT = re.compile(r"^\W*(?:is a computer assistant|names?\W+jarvis)\b", re.IGNORECASE)
-_UPPER = re.compile(r"^(?:upper|oh pen|often)\s+(?=\w)", re.IGNORECASE)  # "open" at times
+_UPPER = re.compile(r"^(?:upper|oh pen|often)[,.]?\s+(?=\w)", re.IGNORECASE)  # "open" at times
 _AGAIN = re.compile(
     r"^(?:\w+\W+){0,2}(?:hey\s+)?jarvis\b[\s,.!?]+(?=\w)|[\s,.]+jarvis$", re.IGNORECASE
 )  # the name twice
@@ -283,8 +292,17 @@ def without_quiet_end(pcm16: np.ndarray, keep: float = 0.3) -> np.ndarray:
     return pcm16[: (last[-1] + 1) * block + int(keep * RATE)] if len(last) else pcm16
 
 
-def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
-    """What Whisper's English model hears, and how sure it is (0 to 1)."""
+def window(samples: int) -> int:
+    """How much sound the speech server has to work through for so many
+    samples at 16 kHz: what was said and a little more, not its whole 16 s.
+    A short command is read in a third of the time. 0: the whole window."""
+    frames = -(-samples * 50 // RATE) + SPARE_FRAMES
+    return frames if frames < FULL_WINDOW else 0
+
+
+def read(url: str, pcm16: np.ndarray, timeout: float, frames: int = 0) -> tuple[str, float]:
+    """What the speech server at `url` hears, and how sure it is (0 to 1).
+    `frames`: how much of its window it works through; 0 for all of it."""
     wav = io.BytesIO()
     with wave.open(wav, "wb") as w:
         w.setnchannels(1)
@@ -294,11 +312,14 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
     boundary = uuid.uuid4().hex
     body = io.BytesIO()
     # verbose_json for how sure it is; guessing the language as well would double the time.
-    for name, value in (
+    fields = [
         ("model", "whisper-1"),
         ("response_format", "verbose_json"),
         ("no_language_probabilities", "true"),
-    ):
+    ]
+    if frames:
+        fields.append(("audio_ctx", str(frames)))
+    for name, value in fields:
         body.write(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.write(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
@@ -307,13 +328,124 @@ def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
     body.write(wav.getvalue())
     body.write(f"\r\n--{boundary}--\r\n".encode())
     req = urllib.request.Request(
-        WHISPER_URL, data=body.getvalue(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        url, data=body.getvalue(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
     )
     with _no_proxy.open(req, timeout=timeout) as r:
         heard = json.loads(r.read().decode("utf-8", errors="replace"))
     sure = [float(w["probability"]) for s in heard.get("segments") or [] for w in s.get("words") or []]
     text = " ".join(str(heard.get("text", "")).split())
     return text, sum(sure) / len(sure) if sure else 0.0
+
+
+class Fast:
+    """A second speech server, on the PC's graphics chip: a sentence in about a
+    second, however busy the processor is. `speech.json` names it:
+    {"program": ...whisper-server.exe, "model": ...bin, "hint": names it should
+    know}. Without the file nothing here does anything.
+
+    It is started here, hidden, and asked only once it has answered: its first
+    answer after a start can take over a minute. When it is slow or gone, the
+    processor's server reads the sentence and this one is made ready again."""
+
+    def __init__(self, file: Path | None = None):
+        self.file = file
+        self.ready = False
+        self.process: subprocess.Popen | None = None
+
+    def settings(self) -> dict | None:
+        try:
+            told = json.loads((self.file or SPEECH_FILE).read_text(encoding="utf-8"))
+            if Path(told["program"]).is_file() and Path(told["model"]).is_file():
+                return told
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    @staticmethod
+    def answers() -> bool:
+        """Something listens on its port."""
+        try:
+            socket.create_connection(("127.0.0.1", FAST_PORT), 0.5).close()
+            return True
+        except OSError:
+            return False
+
+    def start(self, told: dict) -> None:
+        program = Path(told["program"])
+        args = [str(program), "--host", "127.0.0.1", "--port", str(FAST_PORT)]
+        args += ["--inference-path", "/v1/audio/transcriptions", "-l", "en", "-t", "4", "-ac", str(FULL_WINDOW)]
+        args += ["-m", str(told["model"])]
+        if told.get("hint"):
+            args += ["--prompt", str(told["hint"]), "--carry-initial-prompt"]
+        nothing = subprocess.DEVNULL
+        self.process = subprocess.Popen(  # 0x08000000: no window
+            args, cwd=program.parent, stdin=nothing, stdout=nothing, stderr=nothing, creationflags=0x08000000
+        )
+        log.info("the speech reader on the graphics chip is started")
+
+    def end(self, told: dict) -> None:
+        """It does not answer: this program, by its own path, is ended."""
+        try:
+            import psutil
+
+            for p in psutil.process_iter(["exe"]):
+                if p.info.get("exe") and Path(p.info["exe"]) == Path(told["program"]):
+                    p.kill()
+        except Exception as exc:
+            log.info("the speech reader on the graphics chip was not ended (%s)", type(exc).__name__)
+        self.process = None
+
+    def make_ready(self) -> bool:
+        """One round: started when it is not there, and asked once."""
+        told = self.settings()
+        if told is None or self.ready:
+            return self.ready
+        if not self.answers():
+            if self.process is None or self.process.poll() is not None:
+                self.start(told)
+            end = time.monotonic() + 60.0
+            while not self.answers() and time.monotonic() < end:
+                time.sleep(0.5)
+        faster_reader()
+        try:
+            read(FAST_URL, np.zeros(RATE, np.int16), WARM_S)
+        except Exception as exc:
+            log.info("the speech reader on the graphics chip does not answer (%s)", type(exc).__name__)
+            self.end(told)
+            return False
+        self.ready = True
+        log.info("the graphics chip reads what is said")
+        return True
+
+    def keep(self, every: float = 20.0) -> None:
+        """For as long as the listener runs."""
+        while True:
+            try:
+                self.make_ready()
+            except Exception as exc:
+                log.info("the speech reader on the graphics chip: %s", type(exc).__name__)
+            time.sleep(every)
+
+    def failed(self, exc: Exception) -> None:
+        self.ready = False
+        log.warning("the graphics chip did not read it (%s): the processor does", type(exc).__name__)
+
+
+fast = Fast()
+
+
+def transcribe(pcm16: np.ndarray, timeout: float = 30.0) -> tuple[str, float]:
+    """What Whisper's English model hears, and how sure it is (0 to 1)."""
+    if fast.ready:
+        try:
+            return read(FAST_URL, pcm16, min(timeout, FAST_S))
+        except Exception as exc:
+            fast.failed(exc)
+    frames = window(len(pcm16))
+    text, sure = read(WHISPER_URL, pcm16, timeout, frames)
+    if frames and looped(text):  # the short window did that: once more with all of it
+        text, sure = read(WHISPER_URL, pcm16, timeout)
+    return text, sure
 
 
 class Sentence:
@@ -957,6 +1089,7 @@ class Jarvis:
         kind, cmd = what = what[:2]
         said = said or cmd
         log.info("heard: %s %s", kind, said)
+        log.info("read in %.1f s", self.read_s)
         if kind == "task" and getattr(self.quiet, "paused", False) and len(cmd.split()) > 14:
             log.info("too long while a video played, not used")
             self.sign.show("missed", "I did not get that. Say it again")
@@ -1585,7 +1718,7 @@ class Jarvis:
                 return
             if why.startswith("Not verified:"):
                 log.info("probably done (%s)", why[-160:])
-                self.sign.show("sent", "Probably done: " + why[len("Not verified:"):].strip()[:80])
+                self.sign.show("sent", "Probably done: " + why[len("Not verified:") :].strip()[:80])
                 return
             log.warning("the task did not finish (%s)", why[-160:] or "no reason given")
             used = any("mouse or keyboard" in str(note) for note in task.get("notes") or [])
@@ -1759,15 +1892,35 @@ def show_states(sign: Sign) -> None:
     sign.close()
 
 
-def faster_reader() -> None:
-    """The speech reader gets the processor before other programs, so commands are not lost."""
+def faster_reader() -> int:
+    """The speech reader and this listener get the processor before every
+    other program: they work for a second or two at a time, and a busy PC
+    (a build, a test phone, a video export) made a command wait 9 s for its
+    turn. Returns how many programs were moved up."""
+    moved = 0
     try:
         import psutil
+
+        mine = psutil.Process()
+        if mine.nice() != psutil.HIGH_PRIORITY_CLASS:
+            mine.nice(psutil.HIGH_PRIORITY_CLASS)
+            moved += 1
         for p in psutil.process_iter(["name"]):
-            if (p.info.get("name") or "").lower() == "whisper-server.exe":
-                p.nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
+            if (p.info.get("name") or "").lower() == READER and p.nice() != psutil.HIGH_PRIORITY_CLASS:
+                p.nice(psutil.HIGH_PRIORITY_CLASS)
+                moved += 1
     except Exception as exc:
         log.info("speech reader priority not raised (%s)", type(exc).__name__)
+    return moved
+
+
+def stay_fast(every: float = 60.0) -> None:
+    """Again and again: the speech server may start after the listener, or anew."""
+    while True:
+        if faster_reader():
+            log.info("the speech reader goes first on the processor")
+        time.sleep(every)
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -1787,7 +1940,6 @@ def main() -> int:
     if sys.stdout is not None:
         handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=handlers)
-    faster_reader()
     telugu = jarvis_telugu.Recogniser()
     if args.wav:
         telugu.load()
@@ -1799,6 +1951,8 @@ def main() -> int:
     except OSError:
         log.info("already listening in this session")
         return 0
+    threading.Thread(target=stay_fast, daemon=True).start()
+    threading.Thread(target=fast.keep, daemon=True).start()
     try:
         sign = Sign()
     except Exception as exc:  # no desktop or no Tk: still listen
