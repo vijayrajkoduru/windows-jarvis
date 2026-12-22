@@ -37,6 +37,7 @@ WAIT_S = 8.0  # longer than this, and the app's own way would have been as fast
 LOOK = "LOOK"  # the model's word for: this needs the screen or the internet
 LONGEST = 40  # words: more is not a quick question
 loaded = False  # the library is in memory: only then is a question answered here
+unreachable = False  # the last question did not get out of the PC: the app could not ask it either
 _client = None  # kept between questions, so the second one does not connect again
 
 SYSTEM = f"""You are JARVIS, a voice assistant on a Windows PC. The user asked a question aloud and your answer is \
@@ -143,12 +144,16 @@ def asker(secret: str):
     import anthropic
 
     if _client is None or _client.api_key != secret:
-        _client = anthropic.Anthropic(api_key=secret, timeout=WAIT_S, max_retries=0)
+        # A network that is gone is known after 3 s, not after 8 s for each address of the service.
+        _client = anthropic.Anthropic(api_key=secret, timeout=anthropic.Timeout(WAIT_S, connect=3.0), max_retries=0)
     return _client
 
 
 def answer(question: str, name: str = "", secret: str = "", client=None) -> str | None:
-    """The answer, or None: not answered here, the app has to. Never raises."""
+    """The answer, or None: not answered here, the app has to. Never raises.
+    `unreachable` says afterwards whether the service could not be reached at all."""
+    global unreachable
+    unreachable = False
     name = name or model()
     if not name:
         return None
@@ -169,6 +174,7 @@ def answer(question: str, name: str = "", secret: str = "", client=None) -> str 
             asked["thinking"] = {"type": "disabled"}
         reply = client.messages.create(**asked)
     except Exception as exc:
+        unreachable = type(exc.__cause__).__name__ in ("ConnectError", "ConnectTimeout")
         log.info("no quick answer (%s)", type(exc).__name__)
         return None
     if reply.stop_reason != "end_turn":  # refused, or cut off: the app's way then

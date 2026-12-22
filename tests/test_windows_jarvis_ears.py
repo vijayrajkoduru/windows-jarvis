@@ -2335,10 +2335,14 @@ def test_the_library_is_loaded_ahead_and_one_connection_is_kept(monkeypatch):
     made = []
 
     class Library:
+        class Timeout:
+            def __init__(self, all_of_it, connect):
+                self.all_of_it, self.connect = all_of_it, connect
+
         class Anthropic:
             def __init__(self, api_key, timeout, max_retries):
                 self.api_key = api_key
-                made.append((timeout, max_retries))
+                made.append((timeout.all_of_it, timeout.connect, max_retries))
 
     monkeypatch.setattr(answers, "loaded", False)
     monkeypatch.setattr(answers, "_client", None)
@@ -2349,12 +2353,12 @@ def test_the_library_is_loaded_ahead_and_one_connection_is_kept(monkeypatch):
     first = answers.asker("one")
     assert answers.asker("one") is first, "the same key: the same connection"
     assert answers.asker("two") is not first, "a new key in the app: a new connection"
-    assert made == [(answers.WAIT_S, 0), (answers.WAIT_S, 0)], "never waits long, never asks twice"
+    assert made == [(answers.WAIT_S, 3.0, 0)] * 2, "never waits long, knows a dead network in 3 s, never asks twice"
 
 
 def test_a_plain_question_is_answered_aloud_and_another_goes_to_the_app(monkeypatch):
     asked, spoken = [], []
-    replies = iter(["Paris is the capital of France.", None])
+    replies = iter(["Paris is the capital of France.", None, None])
     monkeypatch.setattr(ears.jarvis_answers, "answer", lambda question: asked.append(question) or next(replies))
     monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: spoken.append(text) or True)
     monkeypatch.setattr(ears.jarvis_answers, "loaded", False)
@@ -2372,6 +2376,28 @@ def test_a_plain_question_is_answered_aloud_and_another_goes_to_the_app(monkeypa
     assert len(asked) == 2 and sent == [("run_task", "what does that message say")], (
         "about the screen: never asked here"
     )
+    monkeypatch.setattr(ears.jarvis_answers, "unreachable", True)
+    _, sent, seen = hear(monkeypatch, "Jarvis, who is the fastest runner of all?")
+    assert sent == [] and spoken[-1] == "I cannot reach the internet right now", "the app could not ask either"
+
+
+def test_a_question_that_does_not_get_out_of_the_pc_is_known_as_that():
+    answers = ears.jarvis_answers
+
+    class ConnectError(Exception):
+        pass
+
+    class Client:
+        def __init__(self, cause):
+            self.messages, self.cause = self, cause
+
+        def create(self, **asked):
+            raise RuntimeError("no answer") from self.cause
+
+    assert answers.answer("what is two plus two", "claude-haiku-5-5", client=Client(ConnectError())) is None
+    assert answers.unreachable, "the internet is gone"
+    assert answers.answer("what is two plus two", "claude-haiku-5-5", client=Client(ValueError())) is None
+    assert not answers.unreachable, "the service was there and said no: the app may try"
 
 
 @pytest.mark.parametrize(

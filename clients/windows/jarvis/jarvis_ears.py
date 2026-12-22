@@ -1239,6 +1239,10 @@ class Jarvis:
             log.info("answered in %.1f s", time.monotonic() - began)
             self.tell(text)
             return
+        if jarvis_answers.unreachable:  # the app would wait 20 s more to find the same
+            log.info("the internet is not there")
+            self.tell("I cannot reach the internet right now")
+            return
         self.spoke_until = 0.0
         self.ask_app("task", cmd, said)
         self.quiet.release(self.resume)

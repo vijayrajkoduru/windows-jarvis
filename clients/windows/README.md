@@ -226,6 +226,9 @@ in the menu bar. It has no console window.
   question. The package takes 20 s to load on a quiet PC and over 2 minutes on
   a busy one, so it is loaded in the background at start and questions go to
   the app until it is in ("quick answers are ready" in the log).
+  When the service cannot be reached at all, JARVIS says "I cannot reach the
+  internet right now" after 3 s for each of its addresses, and does not hand
+  the question to the app, which would wait 20 s more to find the same.
 - **Notifications, read out** (`jarvis/jarvis_notices.py`): "Jarvis, read my
   notifications", "any new messages?", "what did I miss?" says what Windows
   still has in its notification centre, the newest first: the program (for
