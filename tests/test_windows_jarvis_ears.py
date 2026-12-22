@@ -27,6 +27,7 @@ def nothing_of_this_pc(tmp_path, monkeypatch):
     monkeypatch.setattr(ears, "app_link", lambda: None)
     monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: True)
     monkeypatch.setattr(ears.jarvis_files, "own_folders", lambda: [])
+    monkeypatch.setattr(ears.jarvis_answers, "SETTINGS", tmp_path / "no-settings.json")  # no model: no request
 
 
 class FakeSign(ears.NoSign):
@@ -2233,3 +2234,120 @@ def test_an_app_called_v_something_is_opened():
     assert names.right("Jarvis, Open-V backup") == "Jarvis, open V backup"
     assert names.right("the openvpn window") == "the openvpn window"
     assert ears.as_command("often, we compressor") == "open we compressor"
+
+
+@pytest.mark.parametrize(
+    "question, here",
+    [
+        ("what is the capital of France", True),
+        ("how many grams are in a pound", True),
+        ("who wrote Hamlet", True),
+        ("explain photosynthesis", True),
+        ("what is this", False),
+        ("what is on the screen", False),
+        ("how do I open Notepad", False),
+        ("what is the weather in Chennai", False),
+        ("who won the match today", False),
+        ("open Notepad", False),
+        ("close the browser", False),
+        ("what is the name of the place\n(Screens: one)", False),
+        ("ఫ్రాన్స్ రాజధాని ఏమిటి", False),
+        ("what is " + "very " * 40 + "long", False),
+    ],
+)
+def test_only_a_plain_question_is_answered_without_the_app(question, here):
+    assert ears.jarvis_answers.plain(question) is here
+
+
+class Model:
+    """The model: what it replies, and what it was asked."""
+
+    def __init__(self, text="", stop="end_turn", fails=None):
+        self.text, self.stop, self.fails, self.asked = text, stop, fails, []
+        self.messages = self
+
+    def create(self, **asked):
+        self.asked.append(asked)
+        if self.fails:
+            raise self.fails
+
+        class Block:
+            type, text = "text", self.text
+
+        class Thought:
+            type = "thinking"
+
+        class Reply:
+            stop_reason, content = self.stop, [Thought(), Block()]
+
+        return Reply()
+
+
+def test_the_model_the_app_is_set_to_answers_a_question(tmp_path):
+    answers = ears.jarvis_answers
+    settings = tmp_path / "settings.json"
+    assert answers.model(settings) == "", "no settings: nobody is asked"
+    settings.write_text('{"provider": "openai:gpt-6-luna"}', encoding="utf-8")
+    assert answers.model(settings) == "", "another company's model: the app answers"
+    settings.write_text('{"provider": "anthropic:claude-haiku-5-5"}', encoding="utf-8")
+    assert answers.model(settings) == "claude-haiku-5-5"
+    assert answers.answer("who wrote Hamlet", client=Model("x")) is None, "no model named: not asked"
+    small = Model("  William Shakespeare\nwrote Hamlet. ")
+    assert answers.answer("who wrote Hamlet", "claude-haiku-5-5", client=small) == "William Shakespeare wrote Hamlet."
+    asked = small.asked[0]
+    assert asked["model"] == "claude-haiku-5-5" and asked["messages"] == [
+        {"role": "user", "content": "who wrote Hamlet"}
+    ]
+    assert asked["thinking"] == {"type": "disabled"} and asked["output_config"] == {"effort": "low"}
+    big = Model("Paris.")
+    assert answers.answer("capital of France", "claude-opus-5-5", client=big) == "Paris."
+    assert "thinking" not in big.asked[0], "the others cannot answer without thinking"
+    assert answers.answer("who won today", "claude-haiku-5-5", client=Model("LOOK.")) is None, "the app looks it up"
+    assert answers.answer("x", "claude-haiku-5-5", client=Model("No.", stop="refusal")) is None
+    assert answers.answer("x", "claude-haiku-5-5", client=Model("Cut", stop="max_tokens")) is None
+    assert answers.answer("x", "claude-haiku-5-5", client=Model(fails=TimeoutError())) is None
+    assert answers.key("Freefall-test:no-such-key") == ""
+
+
+def test_the_library_is_loaded_ahead_and_one_connection_is_kept(monkeypatch):
+    answers = ears.jarvis_answers
+    made = []
+
+    class Library:
+        class Anthropic:
+            def __init__(self, api_key, timeout, max_retries):
+                self.api_key = api_key
+                made.append((timeout, max_retries))
+
+    monkeypatch.setattr(answers, "loaded", False)
+    monkeypatch.setattr(answers, "_client", None)
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # not installed
+    assert answers.load() is False and answers.loaded is False, "no library: the app answers everything"
+    monkeypatch.setitem(sys.modules, "anthropic", Library)
+    assert answers.load() is True and answers.loaded is True
+    first = answers.asker("one")
+    assert answers.asker("one") is first, "the same key: the same connection"
+    assert answers.asker("two") is not first, "a new key in the app: a new connection"
+    assert made == [(answers.WAIT_S, 0), (answers.WAIT_S, 0)], "never waits long, never asks twice"
+
+
+def test_a_plain_question_is_answered_aloud_and_another_goes_to_the_app(monkeypatch):
+    asked, spoken = [], []
+    replies = iter(["Paris is the capital of France.", None])
+    monkeypatch.setattr(ears.jarvis_answers, "answer", lambda question: asked.append(question) or next(replies))
+    monkeypatch.setattr(ears.jarvis_voice, "speak", lambda text, telugu: spoken.append(text) or True)
+    monkeypatch.setattr(ears.jarvis_answers, "loaded", False)
+    _, sent, seen = hear(monkeypatch, "Jarvis, what is the capital of France?")
+    assert asked == [] and sent == [("run_task", "what is the capital of France")], "not loaded yet: the app does it"
+    monkeypatch.setattr(ears.jarvis_answers, "loaded", True)
+    _, sent, seen = hear(monkeypatch, "Jarvis, what is the capital of France?")
+    assert asked == ["what is the capital of France"] and sent == [], "not to the app"
+    assert spoken == ["Paris is the capital of France."]
+    assert seen[-2:] == [("thinking", "Thinking\u2026"), ("sent", "Paris is the capital of France.")]
+    _, sent, seen = hear(monkeypatch, "Jarvis, who is the fastest runner of all?")
+    assert sent == [("run_task", "who is the fastest runner of all")], "no answer here: the app does it"
+    assert seen[-1] == ("sent", "On it: who is the fastest runner of all") and len(spoken) == 1
+    _, sent, seen = hear(monkeypatch, "Jarvis, what does that message say?")
+    assert len(asked) == 2 and sent == [("run_task", "what does that message say")], (
+        "about the screen: never asked here"
+    )

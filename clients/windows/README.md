@@ -212,6 +212,20 @@ in the menu bar. It has no console window.
     after it has answered once; when it is silent for 6 s the processor's
     server reads the sentence and this one is started anew. `large-v3-turbo`
     is too much for that chip (3 to 9 s).
+- **A plain question** (`jarvis/jarvis_answers.py`): "Jarvis, how many grams
+  are in a pound?" needs neither the screen nor the internet, so the listener
+  asks the model the app is set to directly, as text, and speaks the answer:
+  1.1 to 1.5 s measured with `claude-haiku-5-5`, where the app's way (look at
+  the screen, plan, check) takes 6 s or more. Only English questions that
+  begin like one ("what", "who", "how", "explain") and name nothing of this PC
+  ("this", "my", "the screen", "open", "today", "weather"); the model answers
+  `LOOK` for what it would have to look up, and that, a refusal, a timeout of
+  8 s or no answer all send the request to the app as before. Needs
+  `pip install anthropic` in the listener's environment and an Anthropic model
+  chosen in the app; the key is read from Windows Credential Manager per
+  question. The package takes 20 s to load on a quiet PC and over 2 minutes on
+  a busy one, so it is loaded in the background at start and questions go to
+  the app until it is in ("quick answers are ready" in the log).
 - **The window in front, without a model**: "select all", "copy this",
   "paste", "cut", "undo", "redo", "save", and "delete them" after "select
   all"; "open the recycle bin" and "empty the recycle bin", which deletes for

@@ -49,6 +49,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+import jarvis_answers
 import jarvis_controls
 import jarvis_diary
 import jarvis_files
@@ -1155,8 +1156,26 @@ class Jarvis:
             return what
         if kind == "task" and not direct and PLACES.search(cmd) and (where := jarvis_windows.Desktop().describe()):
             cmd = f"{cmd}\n({where})"
+        if kind == "task" and not direct and jarvis_answers.loaded and jarvis_answers.plain(cmd):
+            self.sign.show("thinking", "Thinking\u2026")
+            self.spoke_until = float("inf")  # what plays waits for the answer
+            threading.Thread(target=self.quick_answer, args=(cmd, said), daemon=True).start()
+            return what
         self.ask_app(kind, direct or cmd, said)
         return what
+
+    def quick_answer(self, cmd: str, said: str) -> None:
+        """A plain question, answered aloud in a second or two (jarvis_answers.py).
+        One that needs the screen or the internet goes to the app, as before."""
+        began = time.monotonic()
+        text = jarvis_answers.answer(cmd)
+        if text is not None:
+            log.info("answered in %.1f s", time.monotonic() - began)
+            self.tell(text)
+            return
+        self.spoke_until = 0.0
+        self.ask_app("task", cmd, said)
+        self.quiet.release(self.resume)
 
     def tell(self, text: str, aloud: bool = True) -> bool:
         """Answer the user, on the sign and aloud."""
@@ -1953,6 +1972,7 @@ def main() -> int:
         return 0
     threading.Thread(target=stay_fast, daemon=True).start()
     threading.Thread(target=fast.keep, daemon=True).start()
+    threading.Thread(target=jarvis_answers.load, daemon=True).start()
     try:
         sign = Sign()
     except Exception as exc:  # no desktop or no Tk: still listen
