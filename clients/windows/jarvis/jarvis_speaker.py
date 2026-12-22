@@ -43,7 +43,7 @@ NAME_S = 1.2  # the name at the start of a request: said over a song that had no
 FLOOR, CEILING, MARGIN = 0.25, 0.45, 0.15  # how like his voice a request has to be: under his least alike sample
 UNEVEN = 0.4  # samples less alike than this are not one voice in a quiet room
 SHORT_S, EASIER = 1.5, 0.05  # a short request tells less: a little less is asked of it
-NAME_FLOOR = 0.15  # the name spotter is never told to speak up sooner than this
+NAME_FLOOR = 0.2  # the name spotter is never told to speak up sooner than this
 
 # "love my voice" is how Whisper wrote "learn my voice" the first time he said it.
 _LEARN = re.compile(
@@ -146,10 +146,11 @@ def name_peaks(sounds: list[np.ndarray], spotter) -> list[float]:
 
 def name_level(peaks: list[float], usual: float) -> float:
     """From how sure on, the spotter says "the name", for this voice: never
-    later than usual, and sooner when it is less sure of him. One sample may be
-    a bad one."""
-    low = sorted(peaks)[1 if len(peaks) >= 8 else 0]
-    return round(float(min(usual, max(NAME_FLOOR, 0.8 * low))), 2)
+    later than usual, and sooner only as far as that hears more of his
+    sentences at once. A sentence in which it hardly hears the name at all is
+    not helped by a setting: going that low, it would take every video for him."""
+    within = [0.8 * peak for peak in peaks if 0.8 * peak >= NAME_FLOOR]
+    return round(float(min([usual, *within])), 2)
 
 
 class Me:

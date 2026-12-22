@@ -3134,8 +3134,10 @@ def test_the_name_spotter_is_told_how_sure_it_is_of_his_voice(monkeypatch, tmp_p
     speaker = ears.jarvis_speaker
     assert speaker.name_level([0.9] * 9 + [0.1], 0.35) == 0.35, "one bad sample changes nothing"
     assert speaker.name_level([0.3] * 10, 0.35) == 0.24, "less sure of him: it speaks up sooner"
-    assert speaker.name_level([0.05] * 10, 0.35) == speaker.NAME_FLOOR
-    assert speaker.name_level([0.2, 0.9, 0.9], 0.35) == 0.16, "few samples: the lowest counts"
+    assert speaker.name_level([0.05] * 10, 0.35) == 0.35, "it does not hear him at all: no setting helps that"
+    assert speaker.name_level([0.26, 0.9, 0.9], 0.35) == 0.21 and speaker.name_level([0.24, 0.9], 0.35) == 0.35
+    his = [0.652, 0.89, 0.418, 0.127, 0.7, 0.976, 0.936, 0.013, 0.789, 0.101]  # his own ten, 2026-12-23
+    assert speaker.name_level(his, 0.35) == 0.33, "not down to where every video would be taken for him"
 
     class Spotter:
         sure, score, fed = 0.35, 0.0, 0
